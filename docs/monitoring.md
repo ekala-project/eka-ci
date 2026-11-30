@@ -7,17 +7,38 @@ change summaries.
 ## Prometheus metrics
 
 Metrics are served at **`/v1/metrics`** on the address configured in
-`[web]` (default port 3030). The endpoint requires an **admin** session: send
-the JWT from a web-UI login of a user listed in `[[admins]]` as a bearer
-token:
+`[web]` (default port 3030). The endpoint accepts, as an
+`Authorization: Bearer` token, either:
+
+- the static scrape token from `[metrics]` (recommended for Prometheus), or
+- the JWT from a web-UI login of an admin (expires after 7 days).
+
+Configure a scrape token with `token_file` (or `EKACI_METRICS_TOKEN`):
+
+```toml
+[metrics]
+token_file = "/run/secrets/ekaci-metrics-token"
+```
+
+and point Prometheus at the same file:
+
+```yaml
+scrape_configs:
+  - job_name: eka-ci
+    metrics_path: /v1/metrics
+    authorization:
+      credentials_file: /run/secrets/ekaci-metrics-token
+    static_configs:
+      - targets: ["ekaci.internal:3030"]
+```
 
 ```bash
-curl -s -H "Authorization: Bearer $EKACI_ADMIN_TOKEN" \
+curl -s -H "Authorization: Bearer $(cat /run/secrets/ekaci-metrics-token)" \
   http://localhost:3030/v1/metrics | grep '^eka_ci_'
 ```
 
-Login tokens expire after 7 days, so long-running Prometheus scraping needs
-a token refresh process for now.
+If the listener is only reachable from a trusted network, `public = true`
+serves metrics without any token.
 
 All EkaCI series use the `eka_ci_` namespace. Process metrics
 (`process_cpu_seconds_total`, `process_resident_memory_bytes`,

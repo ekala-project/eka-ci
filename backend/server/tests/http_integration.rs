@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use common::{TestContext, create_simple_drv, insert_test_drv, test_drv, wait_for_drv_state};
 use eka_ci_server::auth::{GitHubApiClient, JwtService, OAuthConfig};
+use eka_ci_server::config::MetricsAuth;
 use eka_ci_server::db::model::build_event::{DrvBuildResult, DrvBuildState};
 use eka_ci_server::db::model::drv::Drv;
 use eka_ci_server::graph::{GraphCommand, GraphService};
@@ -34,7 +35,14 @@ async fn create_test_server_with_webhook(
     webhook_secret: Option<String>,
     allow_insecure_webhooks: bool,
 ) -> (WebService, SchedulerService, mpsc::Sender<IngressTask>) {
-    create_test_server_with_options(ctx, webhook_secret, allow_insecure_webhooks, Vec::new()).await
+    create_test_server_with_options(
+        ctx,
+        webhook_secret,
+        allow_insecure_webhooks,
+        Vec::new(),
+        MetricsAuth::default(),
+    )
+    .await
 }
 
 /// Helper to create a test web server with full control over webhook
@@ -45,6 +53,7 @@ async fn create_test_server_with_options(
     webhook_secret: Option<String>,
     allow_insecure_webhooks: bool,
     allowed_origins: Vec<String>,
+    metrics_auth: MetricsAuth,
 ) -> (WebService, SchedulerService, mpsc::Sender<IngressTask>) {
     // Create GraphService for in-memory build state tracking
     let (graph_command_sender, graph_command_receiver) = mpsc::channel::<GraphCommand>(1000);
@@ -161,6 +170,7 @@ async fn create_test_server_with_options(
         None, // no search index config for tests
         None, // no search index sender for tests
         None, // no MCP config for tests
+        metrics_auth,
     )
     .await
     .expect("Failed to create web service");
@@ -478,8 +488,14 @@ async fn test_cors_headers_present() {
     let ctx = TestContext::new().await.unwrap();
 
     let origin = "http://example.com";
-    let (web_service, _scheduler, _ingress_sender) =
-        create_test_server_with_options(&ctx, None, true, vec![origin.to_string()]).await;
+    let (web_service, _scheduler, _ingress_sender) = create_test_server_with_options(
+        &ctx,
+        None,
+        true,
+        vec![origin.to_string()],
+        MetricsAuth::default(),
+    )
+    .await;
     let addr = web_service.bind_addr();
     let base_url = format!("http://{}", addr);
 
@@ -954,6 +970,7 @@ async fn cors_allows_configured_origin() {
         None,
         true,
         vec!["https://ekaci.example.com".to_string()],
+        MetricsAuth::default(),
     )
     .await;
     let addr = web_service.bind_addr();
@@ -1005,6 +1022,7 @@ async fn cors_denies_unlisted_origin() {
         None,
         true,
         vec!["https://ekaci.example.com".to_string()],
+        MetricsAuth::default(),
     )
     .await;
     let addr = web_service.bind_addr();
@@ -1046,7 +1064,7 @@ async fn cors_empty_allowlist_denies_all() {
 
     // Default posture: empty allow-list -> refuse all cross-origin.
     let (web_service, _scheduler, _ingress_sender) =
-        create_test_server_with_options(&ctx, None, true, Vec::new()).await;
+        create_test_server_with_options(&ctx, None, true, Vec::new(), MetricsAuth::default()).await;
     let addr = web_service.bind_addr();
     let base_url = format!("http://{}", addr);
 
@@ -1246,4 +1264,49 @@ async fn test_webhook_rate_limit_does_not_affect_auth_routes() {
 
     cancellation_token.cancel();
     println!("✓ webhook governor is scoped — auth routes are not rate-limited");
+}
+
+/// GET `/v1/metrics` with an optional bearer token, returning the status.
+async fn metrics_status(metrics_auth: MetricsAuth, bearer: Option<&str>) -> u16 {
+    let ctx = TestContext::new().await.unwrap();
+    let (web_service, _scheduler, _ingress) =
+        create_test_server_with_options(&ctx, None, true, Vec::new(), metrics_auth).await;
+    let url = format!("http://{}/v1/metrics", web_service.bind_addr());
+    let token = CancellationToken::new();
+    let server_token = token.clone();
+    tokio::spawn(async move { web_service.run(server_token).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut request = reqwest::Client::new().get(&url);
+    if let Some(bearer) = bearer {
+        request = request.bearer_auth(bearer);
+    }
+    let status = request
+        .send()
+        .await
+        .expect("metrics request failed")
+        .status();
+    token.cancel();
+    status.as_u16()
+}
+
+#[tokio::test]
+async fn test_metrics_scrape_auth() {
+    let with_token = || MetricsAuth {
+        token: Some(Redacted::new("scrape-token".to_string())),
+        public: false,
+    };
+    // Default: no static token, so scrapers without an admin JWT are refused.
+    assert_eq!(metrics_status(MetricsAuth::default(), None).await, 401);
+    assert_eq!(
+        metrics_status(with_token(), Some("scrape-token")).await,
+        200
+    );
+    assert_eq!(metrics_status(with_token(), Some("wrong")).await, 401);
+    assert_eq!(metrics_status(with_token(), None).await, 401);
+    let public = MetricsAuth {
+        token: None,
+        public: true,
+    };
+    assert_eq!(metrics_status(public, None).await, 200);
 }

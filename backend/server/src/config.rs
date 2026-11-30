@@ -15,12 +15,14 @@ use crate::secret::Redacted;
 mod admins;
 mod checks;
 mod eval;
+mod metrics;
 mod models;
 mod remote_builder;
 mod sandbox;
 pub use admins::AdminUserConfig;
 pub use checks::ChecksConfig;
 pub use eval::EvalConfig;
+pub use metrics::MetricsAuth;
 pub use models::{ModelConfig, ModelProvider, ModelsRegistry};
 pub use remote_builder::RemoteBuilder;
 use remote_builder::read_nix_machines_file;
@@ -113,6 +115,8 @@ struct ConfigFile {
     /// MCP server configuration. When present, the server exposes an
     /// MCP endpoint at `/v1/mcp` for AI agent diagnostics.
     mcp: Option<McpConfig>,
+    /// Access control for `/v1/metrics`.
+    metrics: Option<metrics::MetricsFileConfig>,
     security: Option<SecurityConfig>,
     eval: Option<EvalConfig>,
     sandbox: Option<SandboxConfig>,
@@ -1261,6 +1265,8 @@ pub struct Config {
     pub models: ModelsRegistry,
     /// MCP server configuration. `None` when the feature is disabled.
     pub mcp: Option<McpConfig>,
+    /// Who may scrape `/v1/metrics` besides admin web-UI users.
+    pub metrics: MetricsAuth,
     /// Security settings for hook execution
     pub security: SecurityConfig,
     pub eval: EvalConfig,
@@ -1628,6 +1634,10 @@ impl Config {
             models: models::validate_models(file.models)?,
             search_index: validate_search_index(file.search_index)?,
             mcp: validate_mcp(file.mcp),
+            metrics: metrics::resolve_metrics_auth(
+                file.metrics,
+                std::env::var(metrics::METRICS_TOKEN_ENV).ok(),
+            )?,
             security,
             eval: EvalConfig::validate(file.eval)?,
             sandbox: SandboxConfig::validate(file.sandbox)?,
@@ -1738,6 +1748,7 @@ mod redaction_tests {
             },
             search_index: None,
             mcp: None,
+            metrics: MetricsAuth::default(),
             security: SecurityConfig {
                 max_hook_timeout_seconds: 300,
                 audit_hooks: true,
@@ -1846,6 +1857,7 @@ mod redaction_tests {
             },
             search_index: None,
             mcp: None,
+            metrics: MetricsAuth::default(),
             security: SecurityConfig {
                 max_hook_timeout_seconds: 300,
                 audit_hooks: true,

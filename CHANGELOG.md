@@ -64,6 +64,11 @@
 
 ### Configuration
 
+- Prometheus can scrape `/v1/metrics` without a web-UI login: a new
+  `[metrics]` section takes a static bearer token (`token_file`, `token`
+  or `EKACI_METRICS_TOKEN`, compared in constant time), or `public = true`
+  for trusted networks. Admin JWTs are still accepted. The NixOS module
+  exposes `settings.metrics`
 - New `[[admins]]` setting (`services.eka-ci.settings.admins` in the NixOS
   module): GitHub users listed there are added to the PR-approval allow-list
   and promoted to admin on every startup, and granted admin on web-UI login.

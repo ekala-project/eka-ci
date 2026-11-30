@@ -29,10 +29,47 @@ pub(super) async fn auth_me_handler(
     crate::auth::handle_me(user, State(state.oauth_state())).await
 }
 
+/// Allow a scrape when metrics are public, when the bearer token is the
+/// configured metrics token, or when it is an admin web-UI JWT.
+fn authorize_metrics(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> Result<(), crate::auth::AuthError> {
+    use crate::auth::AuthError;
+
+    if state.metrics_auth.public {
+        return Ok(());
+    }
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .ok_or(AuthError::MissingToken)?;
+    if state.metrics_auth.token_matches(token) {
+        return Ok(());
+    }
+    let claims = state
+        .jwt_service
+        .validate_token(token)
+        .map_err(|_| AuthError::InvalidToken)?;
+    if claims.is_admin {
+        Ok(())
+    } else {
+        Err(AuthError::Forbidden)
+    }
+}
+
 pub(super) async fn metrics_handler(
-    _admin: AdminUser,
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
+    if let Err(e) = authorize_metrics(&state, &headers) {
+        return e.into_response();
+    }
+    render_metrics(&state).into_response()
+}
+
+fn render_metrics(state: &AppState) -> (axum::http::StatusCode, String) {
     let encoder = TextEncoder::new();
     let metric_families = state.metrics_registry.gather();
     let mut buffer = Vec::new();
