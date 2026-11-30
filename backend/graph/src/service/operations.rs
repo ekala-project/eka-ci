@@ -1,6 +1,6 @@
 // Core graph operations
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,8 +10,86 @@ use shared::types::{Drv, DrvBuildState, DrvId};
 use tracing::debug;
 
 use super::CachedNode;
-use crate::graph::BuildGraph;
+use crate::graph::{BuildGraph, GraphNode};
 use crate::traits::{GraphDatabase, GraphMetricsCollector};
+
+/// Clean up service-side tracking for a node the LRU cache evicted
+/// (the graph's own indexes are cleaned by `BuildGraph::insert_node`).
+fn forget_evicted(
+    (evicted_id, evicted_node): (DrvId, GraphNode),
+    graph: &BuildGraph,
+    shared_view: &Arc<DashMap<DrvId, CachedNode>>,
+    last_accessed: &mut HashMap<DrvId, Instant>,
+    ref_counts: &mut HashMap<DrvId, usize>,
+    metrics: Option<&dyn GraphMetricsCollector>,
+) {
+    if let Some(metrics) = metrics {
+        metrics.increment_evictions();
+    }
+
+    // Decrement ref_counts for each dependency of the evicted node.
+    // Without this, ref_counts grows unbounded with stale entries
+    // for deps whose only referrer was the evicted node.
+    for dep_id in &evicted_node.dependencies {
+        if let Some(count) = ref_counts.get_mut(dep_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 && !graph.nodes.contains(dep_id) {
+                ref_counts.remove(dep_id);
+            }
+        }
+    }
+
+    last_accessed.remove(&evicted_id);
+    ref_counts.remove(&evicted_id);
+    shared_view.remove(&evicted_id);
+}
+
+/// Re-attach the DB-recorded blockers of a just-loaded TransitiveFailure node.
+async fn restore_failure_tracking(
+    drv_id: &DrvId,
+    graph: &mut BuildGraph,
+    db: &dyn GraphDatabase,
+) -> Result<()> {
+    let is_transitive_failure = graph
+        .get_node(drv_id)
+        .is_some_and(|node| node.build_state == DrvBuildState::TransitiveFailure);
+    if is_transitive_failure {
+        let failed_deps = db.get_failed_dependencies(drv_id).await?;
+        graph.restore_blocking_failures(drv_id, &failed_deps);
+    }
+    Ok(())
+}
+
+/// Compute every transitive dependent of `failed_drv`.
+///
+/// Walks the in-memory `dependents` adjacency, falling back to the DB for
+/// drvs that are not resident (evicted, or never loaded), so failure still
+/// reaches drvs whose only path to `failed_drv` goes through an evicted
+/// node. Non-resident drvs are not loaded into the cache.
+async fn collect_blocked_closure(
+    failed_drv: &DrvId,
+    graph: &BuildGraph,
+    db: &dyn GraphDatabase,
+) -> Result<Vec<DrvId>> {
+    let mut visited: HashSet<DrvId> = HashSet::from([failed_drv.clone()]);
+    let mut queue: VecDeque<DrvId> = VecDeque::from([failed_drv.clone()]);
+    let mut blocked = Vec::new();
+
+    while let Some(current) = queue.pop_front() {
+        let dependents = match graph.get_node(&current) {
+            Some(node) => node.dependents.clone(),
+            None => db.get_drv_dependents(&current).await?,
+        };
+        for dependent in dependents {
+            if visited.insert(dependent.clone()) {
+                blocked.push(dependent.clone());
+                queue.push_back(dependent);
+            }
+        }
+    }
+
+    Ok(blocked)
+}
 
 /// Ensure a node is loaded in the cache, reloading from DB if evicted
 /// Returns true if the node was reloaded, false if it was already in cache
@@ -56,28 +134,15 @@ pub(super) async fn ensure_loaded(
 
     // Insert the node and track potential eviction
     let now = Instant::now();
-    if let Some((evicted_id, evicted_node)) = graph.insert_node(drv) {
-        // Record eviction metric
-        if let Some(metrics) = metrics {
-            metrics.increment_evictions();
-        }
-
-        // Decrement ref_counts for each dependency of the evicted node.
-        // Without this, ref_counts grows unbounded with stale entries
-        // for deps whose only referrer was the evicted node.
-        for dep_id in &evicted_node.dependencies {
-            if let Some(count) = ref_counts.get_mut(dep_id) {
-                *count = count.saturating_sub(1);
-                if *count == 0 && !graph.nodes.contains(dep_id) {
-                    ref_counts.remove(dep_id);
-                }
-            }
-        }
-
-        // Clean up tracking data for evicted node
-        last_accessed.remove(&evicted_id);
-        ref_counts.remove(&evicted_id);
-        shared_view.remove(&evicted_id);
+    if let Some(evicted) = graph.insert_node(drv) {
+        forget_evicted(
+            evicted,
+            graph,
+            shared_view,
+            last_accessed,
+            ref_counts,
+            metrics,
+        );
     }
     last_accessed.insert(drv_id.clone(), now);
 
@@ -95,6 +160,10 @@ pub(super) async fn ensure_loaded(
         // Update ref_count
         *ref_counts.entry(drv_id.clone()).or_insert(0) += 1;
     }
+
+    // A reloaded TransitiveFailure node gets its blockers back from the
+    // DB so that clearing any of them still unblocks it.
+    restore_failure_tracking(drv_id, graph, db).await?;
 
     // Update shared view cache
     if let Some(node) = graph.get_node(drv_id) {
@@ -149,27 +218,15 @@ pub(super) async fn insert_drvs(
         let drv_id = drv.drv_path.clone();
 
         // Insert node and track evictions
-        if let Some((evicted_id, evicted_node)) = graph.insert_node(drv) {
-            // Record eviction metric
-            if let Some(metrics) = metrics {
-                metrics.increment_evictions();
-            }
-
-            // Decrement ref_counts for each dependency of the evicted
-            // node to prevent unbounded growth of the tracking map.
-            for dep_id in &evicted_node.dependencies {
-                if let Some(count) = ref_counts.get_mut(dep_id) {
-                    *count = count.saturating_sub(1);
-                    if *count == 0 && !graph.nodes.contains(dep_id) {
-                        ref_counts.remove(dep_id);
-                    }
-                }
-            }
-
-            // Clean up tracking data for evicted node
-            last_accessed.remove(&evicted_id);
-            ref_counts.remove(&evicted_id);
-            shared_view.remove(&evicted_id);
+        if let Some(evicted) = graph.insert_node(drv) {
+            forget_evicted(
+                evicted,
+                graph,
+                shared_view,
+                last_accessed,
+                ref_counts,
+                metrics,
+            );
         }
 
         // Initialize last_accessed
@@ -207,7 +264,8 @@ pub(super) async fn propagate_failure(
     shared_view: &Arc<DashMap<DrvId, CachedNode>>,
     db: &dyn GraphDatabase,
 ) -> Result<Vec<DrvId>> {
-    let blocked = graph.propagate_failure(failed_drv);
+    let blocked = collect_blocked_closure(failed_drv, graph, db).await?;
+    graph.mark_transitively_failed(failed_drv, &blocked);
 
     // Update shared view cache for all blocked drvs
     for blocked_id in &blocked {

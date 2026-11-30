@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Scheduler
+
+- The in-memory dependency graph's failure tracking is now bounded by the
+  LRU capacity. The separate failed-drv set (only ever trimmed by a 24h TTL)
+  is gone, and evicted or replaced nodes are removed from the state index,
+  pinned set and transitive-failure map, which previously kept their
+  entries forever. Dropping the TTL also fixes failures older than 24h
+  that no longer unblocked their dependents when cleared
+- Failure propagation now reaches drvs whose only path to the failed drv
+  goes through a node evicted from the graph cache: the walk falls back to
+  the database for non-resident drvs and records them as
+  `TransitiveFailure` there. A blocked drv reloaded into the cache gets its
+  blockers back from the `TransitiveFailure` table, so it is still
+  unblocked when its failed dependency later succeeds
+
 ## 0.2.0 — Unreleased
 
 ### Upgrade notes
