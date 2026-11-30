@@ -83,6 +83,7 @@ id = "production"
 [github_apps.credentials.vault]
 address     = "https://vault.example.com:8200"
 secret_path = "eka-ci/github-app"
+mount       = "secret"        # KV v2 mount point (default "secret")
 token_env   = "VAULT_TOKEN"
 
 [github_apps.permissions]
@@ -429,13 +430,14 @@ credentials = "none"
 
 [caches.credentials.vault]   # or [github_apps.credentials.vault]
 address     = "https://vault.example.com:8200"
-secret_path = "eka-ci/s3-cache"   # relative to the KV v2 mount named "secret"
+secret_path = "eka-ci/s3-cache"   # relative to the KV v2 mount
+mount       = "secret"            # optional, default "secret"
 token_env   = "VAULT_TOKEN"       # optional, default VAULT_TOKEN
 namespace   = "prod"              # optional
 ```
 
-Vault reads always use the KV v2 mount named `secret`, so `secret_path` must not start with
-`secret/` or `secret/data/`. Details for each source are in
+Vault reads use the KV v2 engine at `mount` (default `secret`), so `secret_path` is the path
+inside that mount and must not start with `secret/` or `secret/data/`. Details for each source are in
 [GitHub App Setup](./github-app-setup.md) and [Configuring Caches](./configure-caches.md).
 OAuth settings are plain strings, not credential sources.
 

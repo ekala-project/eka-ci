@@ -19,6 +19,8 @@ mod metrics;
 mod models;
 mod remote_builder;
 mod sandbox;
+#[cfg(test)]
+mod vault_tests;
 pub use admins::AdminUserConfig;
 pub use checks::ChecksConfig;
 pub use eval::EvalConfig;
@@ -223,8 +225,11 @@ pub enum CredentialSource {
     Vault {
         /// Vault address (e.g., https://vault.example.com:8200)
         address: String,
-        /// Secret path (e.g., secret/data/eka-ci/s3-cache)
+        /// Secret path within the KV v2 mount (e.g., eka-ci/s3-cache)
         secret_path: String,
+        /// Optional: KV v2 secrets engine mount point (default: secret)
+        #[serde(default = "default_vault_mount")]
+        mount: String,
         /// Optional: Vault token from environment variable (default: VAULT_TOKEN)
         #[serde(default = "default_vault_token_var")]
         token_env: String,
@@ -264,6 +269,10 @@ fn default_vault_token_var() -> String {
     "VAULT_TOKEN".to_string()
 }
 
+fn default_vault_mount() -> String {
+    "secret".to_string()
+}
+
 impl CredentialSource {
     /// Load credentials from the configured source
     /// Returns a HashMap of environment variable key-value pairs
@@ -276,9 +285,13 @@ impl CredentialSource {
             CredentialSource::Vault {
                 address,
                 secret_path,
+                mount,
                 token_env,
                 namespace,
-            } => Self::load_from_vault(address, secret_path, token_env, namespace.as_deref()).await,
+            } => {
+                Self::load_from_vault(address, mount, secret_path, token_env, namespace.as_deref())
+                    .await
+            },
             CredentialSource::AwsSecretsManager {
                 secret_name,
                 region,
@@ -406,13 +419,14 @@ impl CredentialSource {
 
     async fn load_from_vault(
         address: &str,
+        mount: &str,
         secret_path: &str,
         token_env: &str,
         namespace: Option<&str>,
     ) -> anyhow::Result<HashMap<String, String>> {
         debug!(
-            "Loading credentials from Vault: {} at {}",
-            address, secret_path
+            "Loading credentials from Vault: {} at {}/{}",
+            address, mount, secret_path
         );
 
         let token = std::env::var(token_env)
@@ -435,9 +449,14 @@ impl CredentialSource {
         .context("Failed to create Vault client")?;
 
         // Read secret from Vault KV v2
-        let secret: HashMap<String, String> = vaultrs::kv2::read(&client, "secret", secret_path)
+        let secret: HashMap<String, String> = vaultrs::kv2::read(&client, mount, secret_path)
             .await
-            .with_context(|| format!("Failed to read secret from Vault path: {}", secret_path))?;
+            .with_context(|| {
+                format!(
+                    "Failed to read secret from Vault mount {} path: {}",
+                    mount, secret_path
+                )
+            })?;
 
         Ok(secret)
     }

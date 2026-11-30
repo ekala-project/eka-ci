@@ -132,13 +132,15 @@ Make it readable only by the service user (`chmod 600`).
 [caches.credentials.vault]
 address = "https://vault.example.com:8200"
 secret_path = "eka-ci/s3-cache"
+mount = "secret"            # optional, KV v2 mount, default "secret"
 token_env = "VAULT_TOKEN"   # optional, default VAULT_TOKEN
 namespace = "prod"          # optional, Vault Enterprise
 ```
 
-The secret is read from the KV v2 engine mounted at `secret`, so `secret_path` is relative to
-that mount (do not prefix it with `secret/` or `secret/data/`). Other mounts are not
-supported. All keys of the secret become variables:
+The secret is read from the KV v2 engine mounted at `mount` (default `secret`), so
+`secret_path` is relative to that mount (do not prefix it with `secret/` or `secret/data/`):
+the example above reads `GET /v1/secret/data/eka-ci/s3-cache`. Set `mount` when the engine is
+mounted somewhere other than `secret/`. All keys of the secret become variables:
 
 ```bash
 vault kv put secret/eka-ci/s3-cache \

@@ -110,7 +110,7 @@ let
           - `{ file = { path = "/etc/..."; }; }`
           - `{ aws-profile = { profile = "..."; }; }`
           - `{ cachix-token = { env_var = "..."; }; }`
-          - `{ vault = { address; secret_path; token_env ? "VAULT_TOKEN"; namespace ? null; }; }`
+          - `{ vault = { address; secret_path; mount ? "secret"; token_env ? "VAULT_TOKEN"; namespace ? null; }; }`
           - `{ aws-secrets-manager = { secret_name; region ? null; }; }`
           - `{ systemd-credential = { name = "..."; }; }`
           - `"instance-metadata"`

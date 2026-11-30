@@ -331,14 +331,14 @@ export GITHUB_APP_ID=123456
 **Pros:** Best security, audit logs, automatic rotation
 **Cons:** Requires Vault infrastructure
 
-1. Store credentials in Vault (KV v2 engine mounted at `secret`, the only mount eka-ci reads):
+1. Store credentials in Vault (KV v2 engine, mounted at `secret` here):
 ```bash
 vault kv put secret/eka-ci/github-app \
   GITHUB_APP_ID="123456" \
   GITHUB_APP_PRIVATE_KEY=@your-app-name.private-key.pem
 ```
 
-2. Configure eka-ci (`secret_path` is relative to the `secret` mount):
+2. Configure eka-ci (`secret_path` is relative to the KV v2 mount, set with `mount`, default `secret`):
 ```toml
 [[github_apps]]
 id = "production"
@@ -346,6 +346,7 @@ id = "production"
 [github_apps.credentials.vault]
 address = "https://vault.example.com:8200"
 secret_path = "eka-ci/github-app"
+mount = "secret"          # Optional, KV v2 mount, defaults to "secret"
 token_env = "VAULT_TOKEN"
 namespace = "production"  # Optional, for Vault Enterprise
 ```
@@ -865,7 +866,7 @@ export GITHUB_APP_PRIVATE_KEY="$(cat key.pem)"
 **Checklist:**
 - Verify Vault address is correct
 - Check the token variable (`token_env`, default `VAULT_TOKEN`) is set for the server
-- Verify the secret exists in the `secret` KV v2 mount: `vault kv get secret/eka-ci/github-app`
+- Verify the secret exists in the KV v2 mount (`mount`, default `secret`): `vault kv get secret/eka-ci/github-app`
 - `secret_path` must be relative to that mount (no `secret/` or `secret/data/` prefix)
 - Check Vault namespace if using enterprise Vault
 - Ensure Vault token has read permissions on `secret/data/<path>`

@@ -126,6 +126,10 @@
   and promoted to admin on every startup, and granted admin on web-UI login.
   Previously both lived only in the database, so a fresh database left
   `require_approval` blocking every PR with no admin able to approve anyone
+- The `vault` credential source takes an optional `mount` (default
+  `"secret"`) naming the KV v2 secrets engine mount to read from.
+  Previously the mount was hard-coded to `secret`, so secrets on any other
+  KV mount could not be used. `secret_path` is the path inside that mount
 
 ### Scheduler
 

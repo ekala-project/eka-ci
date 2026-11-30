@@ -544,15 +544,16 @@ The server reads a Cachix auth token from the named environment variable.
 ```nix
 credentials.vault = {
   address = "https://vault.example.com:8200";
-  secret_path = "eka-ci/s3-cache";  # relative to the KV v2 mount "secret"
+  secret_path = "eka-ci/s3-cache";  # relative to the KV v2 mount
+  mount = "secret";            # optional KV v2 mount, defaults to "secret"
   token_env = "VAULT_TOKEN";  # optional, defaults to "VAULT_TOKEN"
   namespace = "production";    # optional
 };
 ```
 
 The server authenticates to Vault using the token from `token_env` and reads `secret_path`
-from the KV v2 engine mounted at `secret` (other mounts are not supported), so do not prefix
-it with `secret/data/`.
+from the KV v2 engine mounted at `mount` (default `secret`), so do not prefix it with
+`secret/data/`.
 
 ### 6. AWS Secrets Manager
 
