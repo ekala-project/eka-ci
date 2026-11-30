@@ -1,8 +1,5 @@
 // Merge queue webhook handling
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use anyhow::Context;
 use octocrab::models::pulls::PullRequest;
 use octocrab::models::webhook_events::payload;
@@ -10,11 +7,11 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use super::MergeGroupData;
-use crate::config::GitHubAppConfig;
 use crate::db::DbService;
 use crate::git::GitTask;
+use crate::github::AppGate;
 use crate::github::GitHubTask;
-use crate::github_permissions::{PermissionContext, check_github_app_permission};
+use crate::github_permissions::PermissionContext;
 
 /// A merge-queue group's commit, as needed to evaluate it.
 #[derive(Debug, Clone)]
@@ -34,6 +31,7 @@ pub(crate) struct MergeGroup {
     pub pr_number: i64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_github_merge_group(
     merge_group_payload: payload::MergeGroupWebhookEventPayload,
     repository_info: Option<(String, String)>,
@@ -41,7 +39,8 @@ pub(super) async fn handle_github_merge_group(
     github_sender: Option<mpsc::Sender<GitHubTask>>,
     merge_queue_require_approval: bool,
     db_service: DbService,
-    github_app_configs: Arc<HashMap<String, GitHubAppConfig>>,
+    gate: AppGate,
+    installation_id: Option<u64>,
 ) {
     use payload::MergeGroupWebhookEventAction as MGWEA;
 
@@ -64,7 +63,7 @@ pub(super) async fn handle_github_merge_group(
         group.head_sha, group.head_ref, group.owner, group.repo_name
     );
 
-    if !merge_group_permitted(&group, &github_app_configs) {
+    if !merge_group_permitted(&group, &gate, installation_id) {
         return;
     }
     if merge_queue_require_approval && !merge_group_author_approved(&group, &db_service).await {
@@ -105,19 +104,19 @@ fn parse_merge_group(
     })
 }
 
-/// Whether any configured GitHub App may act on the group's target branch.
+/// Whether the GitHub App serving the group (the one owning
+/// `installation_id`, else any configured app) may act on its target branch.
 pub(crate) fn merge_group_permitted(
     group: &MergeGroup,
-    github_app_configs: &HashMap<String, GitHubAppConfig>,
+    gate: &AppGate,
+    installation_id: Option<u64>,
 ) -> bool {
     let permission_context = PermissionContext {
         repo_owner: group.owner.clone(),
         repo_name: group.repo_name.clone(),
         branch: Some(group.base_ref.clone()),
     };
-    let has_permission = github_app_configs
-        .values()
-        .any(|config| check_github_app_permission(config, &permission_context).is_ok());
+    let has_permission = gate.permits(installation_id, &permission_context);
     if !has_permission {
         warn!(
             "No GitHub App has permission for repository {}/{} branch {}. Skipping merge group \

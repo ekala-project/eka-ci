@@ -4,11 +4,13 @@ use octocrab::models::webhook_events::{EventInstallation, payload};
 use tracing::{debug, warn};
 
 use crate::db::DbService;
+use crate::github::GitHubApps;
 
 pub(super) async fn handle_github_installation(
     installation_payload: payload::InstallationWebhookEventPayload,
     installation: Option<EventInstallation>,
     db_service: DbService,
+    github_apps: Option<GitHubApps>,
 ) {
     use payload::InstallationWebhookEventAction as IWEA;
 
@@ -29,6 +31,9 @@ pub(super) async fn handle_github_installation(
         "Received installation event: {:?} for installation {} ({})",
         installation_payload.action, installation_id, account_login
     );
+    if let Some(apps) = &github_apps {
+        update_app_registry(apps, &installation_payload.action, &installation);
+    }
 
     match installation_payload.action {
         IWEA::Created => {
@@ -107,6 +112,27 @@ pub(super) async fn handle_github_installation(
                 action, installation_id
             );
         },
+    }
+}
+
+/// Keep the in-memory installation -> app map current, so API calls for a
+/// newly installed account use the right app without a restart.
+fn update_app_registry(
+    apps: &GitHubApps,
+    action: &payload::InstallationWebhookEventAction,
+    installation: &octocrab::models::Installation,
+) {
+    use payload::InstallationWebhookEventAction as IWEA;
+    match action {
+        IWEA::Created => {
+            apps.record_installation(
+                installation.app_id.map(|id| id.0),
+                installation.id.0,
+                &installation.account.login,
+            );
+        },
+        IWEA::Deleted => apps.forget_installation(installation.id.0),
+        _ => {},
     }
 }
 

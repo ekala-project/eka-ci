@@ -1,19 +1,16 @@
 // Pull request webhook handling
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use anyhow::{Context, bail};
 use octocrab::models::pulls::PullRequest;
 use octocrab::models::webhook_events::payload;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::config::GitHubAppConfig;
 use crate::db::DbService;
 use crate::git::GitTask;
+use crate::github::AppGate;
 use crate::github::{CICheckInfo, GitHubTask};
-use crate::github_permissions::{PermissionContext, check_github_app_permission};
+use crate::github_permissions::PermissionContext;
 
 pub(crate) async fn is_valid_user(pr: &PullRequest, db_service: &DbService) -> anyhow::Result<()> {
     let pr_author = &pr.user.as_ref().context("Missing github user for PR")?;
@@ -97,10 +94,13 @@ pub(crate) async fn store_pr_metadata(pr: &PullRequest, state: &str, db_service:
     }
 }
 
-/// Whether any configured GitHub App may act on the PR's base repo/branch.
+/// Whether the GitHub App serving the PR (the one owning
+/// `installation_id`, else any configured app) may act on its base
+/// repo/branch.
 pub(crate) fn pr_has_app_permission(
     pr: &PullRequest,
-    github_app_configs: &HashMap<String, GitHubAppConfig>,
+    gate: &AppGate,
+    installation_id: Option<u64>,
 ) -> bool {
     let Some(base_repo) = &pr.base.repo else {
         return true;
@@ -116,9 +116,7 @@ pub(crate) fn pr_has_app_permission(
         repo_name: base_repo.name.clone(),
         branch: Some(branch.clone()),
     };
-    let has_permission = github_app_configs
-        .values()
-        .any(|config| check_github_app_permission(config, &permission_context).is_ok());
+    let has_permission = gate.permits(installation_id, &permission_context);
     if !has_permission {
         warn!(
             "No GitHub App has permission for repository {}/{} branch {}. Skipping PR #{}",
@@ -263,7 +261,8 @@ pub(super) async fn handle_github_pr(
     github_sender: Option<mpsc::Sender<GitHubTask>>,
     require_approval: bool,
     db_service: DbService,
-    github_app_configs: Arc<HashMap<String, GitHubAppConfig>>,
+    gate: AppGate,
+    installation_id: Option<u64>,
 ) {
     use payload::PullRequestWebhookEventAction as PRWEA;
 
@@ -281,7 +280,7 @@ pub(super) async fn handle_github_pr(
         PRWEA::Opened | PRWEA::Synchronize | PRWEA::Reopened => {
             debug!("Received event for PR #{}", &pr.pull_request.number);
 
-            if !pr_has_app_permission(&pr.pull_request, &github_app_configs) {
+            if !pr_has_app_permission(&pr.pull_request, &gate, installation_id) {
                 return;
             }
 

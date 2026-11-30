@@ -29,7 +29,7 @@ impl EvalReconciler {
             .context("failed to list open PRs")?;
         let prs = octocrab.all_pages(first_page).await?;
         for pr in prs {
-            if let Err(e) = self.reconcile_pr(&pr).await {
+            if let Err(e) = self.reconcile_pr(&pr, repo.installation_id as u64).await {
                 warn!(
                     "Failed to reconcile {}/{}#{}: {:?}",
                     repo.owner, repo.repo_name, pr.number, e
@@ -40,15 +40,15 @@ impl EvalReconciler {
     }
 
     /// Whether the PR is one the webhook path would have evaluated.
-    async fn is_eligible(&self, pr: &PullRequest) -> bool {
-        if pr.draft == Some(true) || !pr_has_app_permission(pr, &self.github_app_configs) {
+    async fn is_eligible(&self, pr: &PullRequest, installation_id: u64) -> bool {
+        if pr.draft == Some(true) || !pr_has_app_permission(pr, &self.gate, Some(installation_id)) {
             return false;
         }
         !self.approval.pull_requests || is_valid_user(pr, &self.db_service).await.is_ok()
     }
 
-    async fn reconcile_pr(&self, pr: &PullRequest) -> Result<()> {
-        if !self.is_eligible(pr).await {
+    async fn reconcile_pr(&self, pr: &PullRequest, installation_id: u64) -> Result<()> {
+        if !self.is_eligible(pr, installation_id).await {
             return Ok(());
         }
         let head_info = crate::github::CICheckInfo::from_gh_pr_head(pr)?;

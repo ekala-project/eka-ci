@@ -35,6 +35,17 @@
 - Crate versions are unified at 0.2.0 and the project is licensed
   AGPL-3.0-or-later, declared in Cargo and Nix package metadata
 
+### GitHub
+
+- Multiple `[[github_apps]]` now work: every configured app is registered
+  and its installations discovered, and each repository's check runs,
+  comments, merges and channel promotions use the app installed on that
+  repository whose `permissions` admit it (first match in config order;
+  `allowed_repos` globs such as `myorg/*` apply). Webhooks are gated by the
+  permissions of the app owning the event's installation. Previously only
+  one app (an arbitrary one, as the registry was a hash map) was used for
+  everything. Single-app configs are unchanged
+
 ### Experimental features
 
 - GitLab and Gitea integration is experimental: webhooks are verified and

@@ -54,7 +54,7 @@ Complete guide for creating, configuring, and securing GitHub Apps for eka-ci.
   - [Private Key Format Errors](#private-key-format-errors)
   - [Vault Connection Fails](#vault-connection-fails)
   - [AWS Secrets Manager Fails](#aws-secrets-manager-fails)
-  - [Multiple GitHub Apps (experimental)](#multiple-github-apps-experimental)
+  - [Using Multiple GitHub Apps](#using-multiple-github-apps)
 - [Advanced Topics](#advanced-topics)
   - [Approval Workflow Integration](#approval-workflow-integration)
   - [Merge Queue Support](#merge-queue-support)
@@ -597,8 +597,8 @@ allowed_repos = ["company/*"]
 allowed_branches = ["main", "release/*"]
 ```
 
-Use a separate eka-ci server (and GitHub App) per environment: several `[[github_apps]]` in
-one server are experimental (see [Multiple GitHub Apps](#multiple-github-apps-experimental)).
+One server can also serve several apps, each routed to its own repositories (see
+[Using Multiple GitHub Apps](#using-multiple-github-apps)).
 
 #### AWS-Based Production
 
@@ -881,11 +881,47 @@ export GITHUB_APP_PRIVATE_KEY="$(cat key.pem)"
 - Ensure IAM permissions include `secretsmanager:GetSecretValue`
 - Check secret is in JSON format with correct keys
 
-### Multiple GitHub Apps (experimental)
+### Using Multiple GitHub Apps
 
-You can list several `[[github_apps]]`, but only partially: every entry's `permissions` is
-considered when deciding whether to process a PR, while API credentials come only from the
-first entry. Use one GitHub App per eka-ci server.
+Several `[[github_apps]]` entries can be configured at once, for example one
+app per organization, or separate apps for different repositories of the same
+organization. Each app is registered with its own credentials, and eka-ci
+discovers the installations of every app at startup (and tracks new ones
+through `installation` webhooks). Every GitHub API call then uses the app
+that serves the repository:
+
+- Events (pull requests, merge groups, workflow runs) are handled by the app
+  that owns the event's installation, and are skipped when that app's
+  `permissions` do not admit the repository and base branch.
+- Check runs, comments, reactions and merges for a repository use the first
+  app, in config-file order, that is installed on the repository's owner and
+  whose `allowed_repos` admit the repository.
+- Channel promotion pushes with the first such app whose permissions also
+  admit the channel's target branch.
+
+```toml
+[[github_apps]]
+id = "prod"
+credentials = { file = { path = "/etc/eka-ci/prod-app.json" } }
+
+[github_apps.permissions]
+allow_all = false
+allowed_repos = ["myorg/prod-service", "myorg/prod-infra"]
+
+[[github_apps]]
+id = "dev"
+credentials = { file = { path = "/etc/eka-ci/dev-app.json" } }
+```
+
+Notes:
+
+- `allowed_repos` uses the same patterns as everywhere else (exact `owner/repo`,
+  `myorg/*`, ...; see [Permissions](./server-configuration.md#permissions)).
+- All apps deliver webhooks to the same `/github/webhook` endpoint, which
+  verifies them with the single server-wide webhook secret, so configure the
+  same webhook secret on every app.
+- An app whose credentials cannot be loaded is skipped with a warning; the
+  other apps keep working.
 
 ---
 
@@ -985,7 +1021,7 @@ A: Yes. The server verifies every delivery and refuses to start without a webhoo
 A: HashiCorp Vault or AWS Secrets Manager where available; systemd credentials for single-server deployments (including NixOS with sops-nix or agenix).
 
 **Q: Can I configure multiple GitHub Apps?**
-A: Experimentally: permission checks consider every app, but credentials come only from the first one.
+A: Yes. Configure one `[[github_apps]]` entry per app; each repository is served by the app installed on it whose permissions admit it. See [Using Multiple GitHub Apps](#using-multiple-github-apps).
 
 ---
 

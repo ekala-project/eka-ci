@@ -47,13 +47,30 @@ struct GitHubPRMetadata {
     changed_files: i64,
 }
 
+/// Installation client of the GitHub App serving `owner/repo`, or a 503.
+fn repo_client(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+) -> Result<octocrab::Octocrab, Box<axum::response::Response>> {
+    let apps = state
+        .github_apps
+        .as_ref()
+        .ok_or_else(|| Box::new(service_unavailable("GitHub API not available")))?;
+    apps.for_repo(owner, repo, None).map_err(|e| {
+        Box::new(service_unavailable(format!(
+            "GitHub API not available for {owner}/{repo}: {e}"
+        )))
+    })
+}
+
 pub(super) async fn get_pr_github_metadata_handler(
     State(state): State<AppState>,
     Path((owner, repo, pr_number)): Path<(String, String, i64)>,
 ) -> impl IntoResponse {
-    let octocrab = match &state.octocrab {
-        Some(o) => o,
-        None => return service_unavailable("GitHub API not available"),
+    let octocrab = match repo_client(&state, &owner, &repo) {
+        Ok(o) => o,
+        Err(resp) => return *resp,
     };
 
     match octocrab.pulls(&owner, &repo).get(pr_number as u64).await {
@@ -216,9 +233,9 @@ pub(super) async fn manual_merge_pr_handler(
     Path((owner, repo, pr_number)): Path<(String, String, i64)>,
     Json(payload): Json<ManualMergeRequest>,
 ) -> impl IntoResponse {
-    let octocrab = match &state.octocrab {
-        Some(o) => o,
-        None => return service_unavailable("GitHub API not available"),
+    let octocrab = match repo_client(&state, &owner, &repo) {
+        Ok(o) => o,
+        Err(resp) => return *resp,
     };
 
     if let Err(resp) = ensure_pr_maintainer_access(
@@ -245,7 +262,7 @@ pub(super) async fn manual_merge_pr_handler(
     }
 
     match crate::github::service::actions::validate_merge_method(
-        octocrab,
+        &octocrab,
         &owner,
         &repo,
         merge_method,
@@ -278,7 +295,7 @@ pub(super) async fn manual_merge_pr_handler(
     }
 
     match crate::github::service::actions::merge_pull_request(
-        octocrab,
+        &octocrab,
         &owner,
         &repo,
         pr_number as u64,
@@ -390,9 +407,9 @@ pub(super) async fn check_merge_eligibility_handler(
     State(state): State<AppState>,
     Path((owner, repo, pr_number)): Path<(String, String, i64)>,
 ) -> impl IntoResponse {
-    let octocrab = match &state.octocrab {
-        Some(o) => o,
-        None => return service_unavailable("GitHub API not available"),
+    let octocrab = match repo_client(&state, &owner, &repo) {
+        Ok(o) => o,
+        Err(resp) => return *resp,
     };
 
     let pr = match sqlx::query_as::<_, crate::db::github::PullRequest>(
@@ -431,7 +448,7 @@ pub(super) async fn check_merge_eligibility_handler(
 
     let (has_maintainer_approvals, missing_approvals) =
         match crate::github::service::actions::check_pr_maintainer_approvals(
-            octocrab,
+            &octocrab,
             &owner,
             &repo,
             pr_number as u64,

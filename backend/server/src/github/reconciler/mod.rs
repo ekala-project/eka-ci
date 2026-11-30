@@ -24,8 +24,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use octocrab::Octocrab;
-use octocrab::models::InstallationId;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -37,6 +35,7 @@ use crate::config::{ChannelConfig, GitHubAppConfig};
 use crate::db::DbService;
 use crate::db::github::{EvalRequest, HeadCommit};
 use crate::git::GitTask;
+use crate::github::{AppGate, GitHubApps};
 
 /// How often open PRs and merge groups are reconciled.
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -138,11 +137,11 @@ pub struct ApprovalPolicy {
 }
 
 pub struct EvalReconciler {
-    octocrab: Octocrab,
+    github_apps: GitHubApps,
     db_service: DbService,
     git_sender: mpsc::Sender<GitTask>,
     approval: ApprovalPolicy,
-    github_app_configs: Arc<HashMap<String, GitHubAppConfig>>,
+    gate: AppGate,
     channels: Channels,
     process_start: i64,
 }
@@ -155,19 +154,23 @@ pub struct Channels {
 
 impl EvalReconciler {
     pub fn new(
-        octocrab: Octocrab,
+        github_apps: GitHubApps,
         db_service: DbService,
         git_sender: mpsc::Sender<GitTask>,
         approval: ApprovalPolicy,
         github_app_configs: Arc<HashMap<String, GitHubAppConfig>>,
         channels: Channels,
     ) -> Self {
+        let gate = AppGate {
+            apps: Some(github_apps.clone()),
+            configs: github_app_configs,
+        };
         Self {
-            octocrab,
+            github_apps,
             db_service,
             git_sender,
             approval,
-            github_app_configs,
+            gate,
             channels,
             process_start: unix_now(),
         }
@@ -196,8 +199,8 @@ impl EvalReconciler {
         let repos = crate::db::github::list_repositories(&self.db_service.pool).await?;
         for repo in repos {
             let octocrab = match self
-                .octocrab
-                .installation(InstallationId(repo.installation_id as u64))
+                .github_apps
+                .for_installation(repo.installation_id as u64)
             {
                 Ok(octocrab) => octocrab,
                 Err(e) => {

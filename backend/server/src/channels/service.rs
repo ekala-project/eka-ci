@@ -17,8 +17,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
-use octocrab::Octocrab;
+use anyhow::{Context, Result, bail};
 use tokio::sync::{Mutex, mpsc};
 use tracing::{debug, info, instrument, warn};
 
@@ -28,7 +27,7 @@ use super::types::{ChannelTask, PromotionDecision, PromotionStatus};
 use crate::config::{ChannelConfig, ChannelForge};
 use crate::db::DbService;
 use crate::db::model::build_event::DrvBuildState;
-use crate::github::GitHubTask;
+use crate::github::{GitHubApps, GitHubTask};
 use crate::search_index::types::SearchIndexTask;
 use crate::services::{AsyncService, TaskJournal};
 
@@ -55,13 +54,15 @@ pub struct ChannelService {
     /// loader does not currently support hot-reload), so an
     /// immutable Arc is sufficient.
     channels: Arc<HashMap<String, ChannelConfig>>,
-    /// GitHub API client for performing fast-forward pushes to
-    /// GitHub-backed channels. `None` when GitHub integration is
-    /// disabled (deployments without a GitHub App configured).
+    /// GitHub Apps used for fast-forward pushes to GitHub-backed
+    /// channels; each push uses the app serving the channel's repository
+    /// whose permissions admit the target branch. `None` when GitHub
+    /// integration is disabled (deployments without a GitHub App
+    /// configured).
     ///
     /// GitLab and Gitea forge support will be added in a follow-up
     /// PR; today only GitHub channels can promote.
-    octocrab: Option<Arc<Octocrab>>,
+    github_apps: Option<GitHubApps>,
     /// Optional GitHub task sender for creating check runs that
     /// display promotion status in the GitHub UI. `None` when GitHub
     /// integration is disabled.
@@ -77,7 +78,7 @@ impl ChannelService {
     pub fn new(
         db: DbService,
         channels: Arc<HashMap<String, ChannelConfig>>,
-        octocrab: Option<Arc<Octocrab>>,
+        github_apps: Option<GitHubApps>,
         github_sender: Option<mpsc::Sender<GitHubTask>>,
         search_index_sender: Option<mpsc::Sender<SearchIndexTask>>,
     ) -> Self {
@@ -89,7 +90,7 @@ impl ChannelService {
             db,
             pending: Arc::new(Mutex::new(HashMap::new())),
             channels,
-            octocrab,
+            github_apps,
             github_sender,
             search_index_sender,
             journal: TaskJournal::new(pool, "channels"),
@@ -224,12 +225,21 @@ impl ChannelService {
         channel: &ChannelConfig,
         sha: &str,
     ) -> Result<Option<String>> {
-        let octocrab = self.octocrab.as_ref().ok_or_else(|| {
+        let github_apps = self.github_apps.as_ref().ok_or_else(|| {
             anyhow::anyhow!(
                 "GitHub channel {} configured but octocrab client unavailable",
                 channel.channel_id()
             )
         })?;
+        let octocrab = github_apps
+            .for_repo(&channel.owner, &channel.repo, Some(&channel.target_branch))
+            .with_context(|| {
+                format!(
+                    "no GitHub App may push {} for channel {}",
+                    channel.target_branch,
+                    channel.channel_id()
+                )
+            })?;
 
         let ref_name = format!("heads/{}", channel.target_branch);
 

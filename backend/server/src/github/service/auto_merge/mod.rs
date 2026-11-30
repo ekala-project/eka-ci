@@ -25,7 +25,7 @@ impl GitHubService {
         actual_sha: &str,
         requester_login: &str,
     ) -> Result<()> {
-        let octocrab = self.octocrab_for_owner(owner)?;
+        let octocrab = self.octocrab_for_repo(owner, repo_name)?;
         let body = format!(
             "@{} your `@eka-ci merge` request was cancelled because new commits landed on this PR \
              since you issued the command.\n\n- expected head: `{}`\n- current head: `{}`\n\nIf \
@@ -53,7 +53,7 @@ impl GitHubService {
         repo_name: &str,
         pr_number: i64,
     ) -> Result<()> {
-        let octocrab = self.octocrab_for_owner(owner)?;
+        let octocrab = self.octocrab_for_repo(owner, repo_name)?;
 
         info!(
             "Checking auto-merge eligibility for PR #{} in {}/{}",

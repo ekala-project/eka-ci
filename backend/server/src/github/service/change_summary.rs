@@ -215,7 +215,7 @@ impl GitHubService {
         jobset_id: i64,
         base_jobset_id: i64,
     ) -> Result<()> {
-        let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+        let octocrab = self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
 
         debug!(
             "Creating dependency changes gate for commit {} (jobset: {}, base: {})",
@@ -258,7 +258,7 @@ impl GitHubService {
             .lock()
             .await
             .remove(&ci_check_info.commit);
-        let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+        let octocrab = self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
         self.change_summary
             .spawn(octocrab, Arc::clone(ci_check_info), job.to_string());
         Ok(())

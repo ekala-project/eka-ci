@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use octocrab::Octocrab;
-use octocrab::models::{CheckRunId, Installation};
+use octocrab::models::CheckRunId;
 use tokio::sync::{Mutex, mpsc};
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
 use crate::db::DbService;
+use crate::github::GitHubApps;
 use crate::graph::GraphServiceHandle;
 use crate::metrics::ChangeSummaryMetrics;
 use crate::scheduler::IngressTask;
@@ -28,6 +29,7 @@ mod checks;
 mod concluded;
 mod gate_kind;
 pub mod graphql_batch;
+mod installations;
 mod jobsets;
 mod passthru_filter;
 mod size_warning;
@@ -43,8 +45,8 @@ pub struct GitHubService {
     // We may in the future need to recover an individual service, so retaining
     // a handle to the other service channels will be prequisite
     db_service: DbService,
-    octocrab: Octocrab,
-    installations: HashMap<Owner, Installation>,
+    /// Registered GitHub Apps; routes each repository to its app.
+    github_apps: GitHubApps,
     github_receiver: Option<mpsc::Receiver<GitHubTask>>,
     github_sender: mpsc::Sender<GitHubTask>,
     github_configure_checks: Mutex<HashMap<Commit, CheckRunId>>,
@@ -117,125 +119,13 @@ pub(crate) fn is_rate_limited(err: &anyhow::Error) -> bool {
 impl GitHubService {
     pub async fn new(
         db_service: DbService,
-        octocrab: Octocrab,
+        github_apps: GitHubApps,
         graph_handle: GraphServiceHandle,
         change_summary_metrics: Option<Arc<ChangeSummaryMetrics>>,
         ingress_sender: Option<mpsc::Sender<IngressTask>>,
         eval_sender: Option<mpsc::Sender<crate::nix::EvalTask>>,
     ) -> anyhow::Result<Self> {
-        use futures::stream::TryStreamExt;
-        use tokio::pin;
-
-        let mut installations = HashMap::new();
-        let octoclone = octocrab.clone();
-        let installations_stream = octocrab
-            .apps()
-            .installations()
-            .send()
-            .await?
-            .into_stream(&octoclone);
-        pin!(installations_stream);
-        while let Some(installation) = installations_stream.try_next().await? {
-            installations.insert(installation.account.login.clone(), installation);
-        }
-
-        debug!("Installations: {:?}", &installations);
-
-        // Sync installations and repositories to database
-        info!("Syncing {} installations to database", installations.len());
-        for installation in installations.values() {
-            // Persist installation to database
-            if let Err(e) = db_service
-                .upsert_installation(
-                    installation.id.0 as i64,
-                    &installation.account.r#type,
-                    &installation.account.login,
-                )
-                .await
-            {
-                warn!(
-                    "Failed to persist installation {} ({}): {:?}",
-                    installation.id.0, installation.account.login, e
-                );
-                continue;
-            }
-
-            debug!(
-                "Persisted installation {} ({})",
-                installation.id.0, installation.account.login
-            );
-
-            // Fetch and persist repositories for this installation
-            // Use installation-scoped octocrab to access /installation/repositories endpoint
-            let installation_octo = match octoclone.installation(installation.id) {
-                Ok(inst_octo) => inst_octo,
-                Err(e) => {
-                    warn!(
-                        "Failed to create installation client for {} ({}): {:?}",
-                        installation.id.0, installation.account.login, e
-                    );
-                    continue;
-                },
-            };
-
-            // Call GET /installation/repositories
-            let repos_response: Result<octocrab::Page<octocrab::models::Repository>, _> =
-                installation_octo
-                    .get("/installation/repositories", None::<&()>)
-                    .await;
-
-            let repos_page = match repos_response {
-                Ok(page) => page,
-                Err(e) => {
-                    warn!(
-                        "Failed to fetch repositories for installation {} ({}): {:?}",
-                        installation.id.0, installation.account.login, e
-                    );
-                    continue;
-                },
-            };
-
-            let repos_stream = repos_page.into_stream(&installation_octo);
-            pin!(repos_stream);
-            let mut repo_count = 0;
-
-            while let Some(repo_result) = repos_stream.try_next().await.transpose() {
-                match repo_result {
-                    Ok(repo) => {
-                        let repo_owner =
-                            repo.owner.as_ref().map(|o| o.login.as_str()).unwrap_or("");
-
-                        if let Err(e) = db_service
-                            .upsert_installation_repository(
-                                installation.id.0 as i64,
-                                repo.id.0 as i64,
-                                &repo.name,
-                                repo_owner,
-                            )
-                            .await
-                        {
-                            warn!(
-                                "Failed to persist repository {}/{} for installation {}: {:?}",
-                                repo_owner, repo.name, installation.id.0, e
-                            );
-                        } else {
-                            repo_count += 1;
-                        }
-                    },
-                    Err(e) => {
-                        warn!(
-                            "Error fetching repository for installation {} ({}): {:?}",
-                            installation.id.0, installation.account.login, e
-                        );
-                    },
-                }
-            }
-
-            info!(
-                "Synced {} repositories for installation {} ({})",
-                repo_count, installation.id.0, installation.account.login
-            );
-        }
+        installations::sync_installations(&db_service, &github_apps).await;
 
         let pool = db_service.pool.clone();
         let change_summary = change_summary::ChangeSummaryRunner::new(
@@ -246,8 +136,7 @@ impl GitHubService {
         let (github_sender, github_receiver) = mpsc::channel(1_000);
         Ok(Self {
             db_service,
-            octocrab,
-            installations,
+            github_apps,
             github_receiver: Some(github_receiver),
             github_sender,
             github_configure_checks: Mutex::new(HashMap::new()),
@@ -274,18 +163,9 @@ impl GitHubService {
         self.github_receiver.take()
     }
 
-    /// Attempt to look up installation by owner
-    fn octocrab_for_owner(&self, owner: &str) -> Result<Octocrab> {
-        let installation = self
-            .installations
-            .get(owner)
-            .context("No installation associated with owner")?;
-        debug!(
-            "Found installation for owner {}: {:?}",
-            &owner, &installation
-        );
-        let octo = self.octocrab.installation(installation.id)?;
-        Ok(octo)
+    /// Installation client of the GitHub App serving `owner/repo`.
+    fn octocrab_for_repo(&self, owner: &str, repo: &str) -> Result<Octocrab> {
+        self.github_apps.for_repo(owner, repo, None)
     }
 }
 
@@ -318,8 +198,7 @@ impl AsyncService<GitHubTask> for GitHubService {
             // Spawn the batcher flush loop
             let batcher = self.batcher.clone();
             let flush_cancel = cancel_token.clone();
-            let installations = self.installations.clone();
-            let octocrab = self.octocrab.clone();
+            let github_apps = self.github_apps.clone();
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(Duration::from_secs(5));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -327,16 +206,8 @@ impl AsyncService<GitHubTask> for GitHubService {
                     tokio::select! {
                         _ = flush_cancel.cancelled() => break,
                         _ = interval.tick() => {
-                            let insts = installations.clone();
-                            let octo = octocrab.clone();
                             batcher
-                                .flush(|owner| {
-                                    let inst = insts
-                                        .get(owner)
-                                        .context("No installation for owner")?;
-                                    octo.installation(inst.id)
-                                        .map_err(anyhow::Error::from)
-                                })
+                                .flush(|owner, repo| github_apps.for_repo(owner, repo, None))
                                 .await;
                         }
                     }

@@ -51,7 +51,7 @@ impl GitHubService {
                             if let Some(repo_node_id) = repo_node_id {
                                 self.batcher
                                     .queue_update_with_log(
-                                        &check_run.repo_owner,
+                                        (&check_run.repo_owner, &check_run.repo_name),
                                         &repo_node_id,
                                         node_id,
                                         gql_status,
@@ -68,7 +68,8 @@ impl GitHubService {
                             &check_run.check_run_id
                         );
                         self.rate_limiter.acquire().await;
-                        let octocrab = self.octocrab_for_owner(&check_run.repo_owner)?;
+                        let octocrab =
+                            self.octocrab_for_repo(&check_run.repo_owner, &check_run.repo_name)?;
                         check_run
                             .send_gh_update_with_log(&octocrab, status, log_tail.as_deref())
                             .await?;
@@ -128,7 +129,8 @@ impl GitHubService {
                 .await?;
             },
             GitHubTask::CreateCIConfigureGate { ci_check_info } => {
-                let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+                let octocrab =
+                    self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
                 let check_run = actions::create_ci_configure_gate(&octocrab, ci_check_info).await?;
                 self.github_configure_checks
                     .lock()
@@ -139,7 +141,8 @@ impl GitHubService {
                 ci_check_info,
                 summary,
             } => {
-                let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+                let octocrab =
+                    self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
                 let check_run_id = self
                     .github_configure_checks
                     .lock()
@@ -160,7 +163,8 @@ impl GitHubService {
                 ci_check_info,
                 job_title,
             } => {
-                let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+                let octocrab =
+                    self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
                 let check_run =
                     actions::create_ci_eval_job(&octocrab, job_title, ci_check_info).await?;
                 self.github_eval_checks.lock().await.insert(
@@ -174,7 +178,8 @@ impl GitHubService {
                 conclusion,
                 summary,
             } => {
-                let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+                let octocrab =
+                    self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
                 // Try in-memory map first, then fall back to GitHub API lookup
                 // (the map is empty after server restarts)
                 let check_run_id = match self
@@ -241,7 +246,8 @@ impl GitHubService {
                 ci_check_info,
                 username,
             } => {
-                let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+                let octocrab =
+                    self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
                 actions::create_approval_required_check_run(&octocrab, ci_check_info, username)
                     .await?;
             },
@@ -250,7 +256,8 @@ impl GitHubService {
                 job_name,
                 errors,
             } => {
-                let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+                let octocrab =
+                    self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
                 actions::fail_ci_eval_job(&octocrab, ci_check_info, job_name, errors).await?;
             },
             GitHubTask::CreateCheckRun {
@@ -264,7 +271,7 @@ impl GitHubService {
                     .await?;
             },
             GitHubTask::CheckComplete(result) => {
-                let octocrab = self.octocrab_for_owner(&result.owner)?;
+                let octocrab = self.octocrab_for_repo(&result.owner, &result.repo_name)?;
                 actions::update_check_run(
                     &octocrab,
                     &result.owner,
@@ -280,7 +287,7 @@ impl GitHubService {
                 .await?;
             },
             GitHubTask::CheckFailed(result) => {
-                let octocrab = self.octocrab_for_owner(&result.owner)?;
+                let octocrab = self.octocrab_for_repo(&result.owner, &result.repo_name)?;
                 actions::update_check_run(
                     &octocrab,
                     &result.owner,
@@ -383,7 +390,7 @@ impl GitHubService {
                 comment_id,
                 content,
             } => {
-                let octocrab = self.octocrab_for_owner(owner)?;
+                let octocrab = self.octocrab_for_repo(owner, repo_name)?;
                 if let Err(e) =
                     actions::add_comment_reaction(&octocrab, owner, repo_name, *comment_id, content)
                         .await
@@ -400,7 +407,7 @@ impl GitHubService {
                 issue_number,
                 body,
             } => {
-                let octocrab = self.octocrab_for_owner(owner)?;
+                let octocrab = self.octocrab_for_repo(owner, repo_name)?;
                 if let Err(e) =
                     actions::post_issue_comment(&octocrab, owner, repo_name, *issue_number, body)
                         .await
@@ -429,7 +436,7 @@ impl GitHubService {
     ) -> anyhow::Result<()> {
         use octocrab::params::checks::{CheckRunConclusion, CheckRunStatus};
 
-        let octocrab = self.octocrab_for_owner(&result.owner)?;
+        let octocrab = self.octocrab_for_repo(&result.owner, &result.repo_name)?;
 
         let conclusion = if result.error || result.advisory {
             CheckRunConclusion::Neutral
@@ -512,7 +519,7 @@ impl GitHubService {
             if let Some(repo_node_id) = repo_node_id {
                 self.batcher
                     .queue_update_with_output(
-                        &check_run.repo_owner,
+                        (&check_run.repo_owner, &check_run.repo_name),
                         &repo_node_id,
                         node_id,
                         gql_status,
@@ -531,7 +538,7 @@ impl GitHubService {
             &check_run.check_run_id
         );
         self.rate_limiter.acquire().await;
-        let octocrab = self.octocrab_for_owner(&check_run.repo_owner)?;
+        let octocrab = self.octocrab_for_repo(&check_run.repo_owner, &check_run.repo_name)?;
         check_run
             .send_gh_update_with_summary(
                 &octocrab,
