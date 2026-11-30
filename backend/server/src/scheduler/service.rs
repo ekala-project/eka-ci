@@ -105,6 +105,7 @@ impl SchedulerService {
             graph_command_sender,
             graph_handle.clone(),
             Some(hook_sender),
+            logs_dir.clone(),
             cache_configs,
             channel_sender,
         );

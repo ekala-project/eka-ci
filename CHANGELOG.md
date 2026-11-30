@@ -35,6 +35,13 @@
 - Crate versions are unified at 0.2.0 and the project is licensed
   AGPL-3.0-or-later, declared in Cargo and Nix package metadata
 
+### Post-build hooks
+
+- `EKA_BUILD_LOG_PATH` now points at the drv's real build log
+  (`{logs_dir}/{drv_hash}/build.log`, the file the web UI and MCP
+  `get_build_log` serve). It was a placeholder (`logs//nix/store/….drv/build.log`)
+  that never existed. If no build log file exists the variable is unset
+
 ### GitHub
 
 - Multiple `[[github_apps]]` now work: every configured app is registered

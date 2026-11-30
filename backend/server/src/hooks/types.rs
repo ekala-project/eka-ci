@@ -55,8 +55,11 @@ pub struct HookContext {
     /// Package name (if available)
     pub pname: Option<String>,
 
-    /// Path to the build log file
-    pub build_log_path: String,
+    /// Absolute path to the drv's build log (`{logs_dir}/{drv_hash}/build.log`),
+    /// or `None` if no log file exists. Exported to hooks as
+    /// `EKA_BUILD_LOG_PATH`; the variable is left unset when this is `None`.
+    #[serde(default)]
+    pub build_log_path: Option<String>,
 
     /// Git commit SHA being built
     pub commit_sha: String,

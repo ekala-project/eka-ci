@@ -381,10 +381,9 @@ fn build_hook_env(
     if let Some(pname) = &context.pname {
         env.insert("EKA_PNAME".to_string(), pname.clone());
     }
-    env.insert(
-        "EKA_BUILD_LOG_PATH".to_string(),
-        context.build_log_path.clone(),
-    );
+    if let Some(log_path) = &context.build_log_path {
+        env.insert("EKA_BUILD_LOG_PATH".to_string(), log_path.clone());
+    }
     env.insert("EKA_COMMIT_SHA".to_string(), context.commit_sha.clone());
 
     // Custom environment variables from hook config
@@ -546,7 +545,7 @@ mod tests {
             is_fod: true,
             system: "x86_64-linux".to_string(),
             pname: Some("my-package".to_string()),
-            build_log_path: "/logs/abc/build.log".to_string(),
+            build_log_path: Some("/logs/abc/build.log".to_string()),
             commit_sha: "abc123def456".to_string(),
         };
 
@@ -582,6 +581,14 @@ mod tests {
         );
         assert_eq!(env.get("EKA_COMMIT_SHA").unwrap(), "abc123def456");
         assert_eq!(env.get("CUSTOM_VAR").unwrap(), "custom_value");
+
+        // Without a build log the variable is unset, not empty.
+        let context = HookContext {
+            build_log_path: None,
+            ..context
+        };
+        let env = build_hook_env(&context, drv_path, &out_paths, &hook);
+        assert!(!env.contains_key("EKA_BUILD_LOG_PATH"));
     }
 
     fn env_with(pairs: &[(&str, &str)]) -> HashMap<String, String> {

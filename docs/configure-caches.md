@@ -297,7 +297,7 @@ The command runs directly (no shell) with a **cleared environment** containing o
 | `EKA_IS_FOD` | `true` or `false` |
 | `EKA_SYSTEM` | Build platform, e.g. `x86_64-linux` |
 | `EKA_PNAME` | Package name, when known |
-| `EKA_BUILD_LOG_PATH` | Build log location (approximate) |
+| `EKA_BUILD_LOG_PATH` | Absolute path to the build log, `{logs_dir}/{drv_hash}/build.log` (the log shown in the web UI); unset if no log file exists |
 | `EKA_COMMIT_SHA` | Commit that was evaluated |
 
 Of the server's own environment, only `PATH` and `HOME` are inherited; everything else

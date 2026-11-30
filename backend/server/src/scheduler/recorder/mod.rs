@@ -1,5 +1,6 @@
 // Build event recorder service
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::{broadcast, mpsc};
@@ -45,6 +46,8 @@ pub struct RecorderService {
     graph_command_sender: mpsc::Sender<GraphCommand>,
     graph_handle: GraphServiceHandle,
     hook_sender: Option<mpsc::Sender<HookTask>>,
+    /// Where builder threads write `{drv_hash}/build.log`; passed to hooks.
+    logs_dir: PathBuf,
     cache_configs: std::sync::Arc<std::collections::HashMap<String, crate::config::CacheConfig>>,
     /// Producer side of the release-channel mpsc. Optional so test
     /// rigs and deployments that do not configure channels can still
@@ -68,6 +71,8 @@ pub(super) struct RecorderWorker {
     graph_command_sender: mpsc::Sender<GraphCommand>,
     graph_handle: GraphServiceHandle,
     hook_sender: Option<mpsc::Sender<HookTask>>,
+    /// Where builder threads write `{drv_hash}/build.log`; passed to hooks.
+    logs_dir: PathBuf,
     cache_configs: std::sync::Arc<std::collections::HashMap<String, crate::config::CacheConfig>>,
     channel_sender: Option<mpsc::Sender<ChannelTask>>,
     journal: TaskJournal<RecorderTask>,
@@ -82,6 +87,7 @@ impl RecorderService {
         graph_command_sender: mpsc::Sender<GraphCommand>,
         graph_handle: GraphServiceHandle,
         hook_sender: Option<mpsc::Sender<HookTask>>,
+        logs_dir: PathBuf,
         cache_configs: std::sync::Arc<
             std::collections::HashMap<String, crate::config::CacheConfig>,
         >,
@@ -97,6 +103,7 @@ impl RecorderService {
             graph_command_sender,
             graph_handle,
             hook_sender,
+            logs_dir,
             cache_configs,
             channel_sender,
         };
@@ -121,6 +128,7 @@ impl RecorderService {
             self.graph_command_sender,
             self.graph_handle,
             self.hook_sender,
+            self.logs_dir,
             self.cache_configs,
             self.channel_sender,
             pool,
@@ -144,6 +152,7 @@ impl RecorderWorker {
         graph_command_sender: mpsc::Sender<GraphCommand>,
         graph_handle: GraphServiceHandle,
         hook_sender: Option<mpsc::Sender<HookTask>>,
+        logs_dir: PathBuf,
         cache_configs: std::sync::Arc<
             std::collections::HashMap<String, crate::config::CacheConfig>,
         >,
@@ -161,6 +170,7 @@ impl RecorderWorker {
             graph_command_sender,
             graph_handle,
             hook_sender,
+            logs_dir,
             cache_configs,
             channel_sender,
             journal: TaskJournal::new(pool, "recorder"),

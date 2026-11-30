@@ -1,5 +1,7 @@
 // Post-build hook execution
 
+use std::path::Path;
+
 use anyhow::Context as _;
 use tokio::sync::mpsc;
 use tracing::{debug, error, warn};
@@ -8,6 +10,21 @@ use super::RecorderWorker;
 use crate::ci::config::Job;
 use crate::db::model::drv_id;
 use crate::hooks::types::HookTask;
+
+/// Path of the build log the builder thread writes for `drv_id`
+/// (`{logs_dir}/{drv_hash}/build.log`, the same file the web UI and MCP
+/// `get_build_log` serve), or `None` if it does not exist.
+async fn existing_build_log(logs_dir: &Path, drv_id: &drv_id::DrvId) -> Option<String> {
+    let path = logs_dir.join(drv_id.drv_hash()).join("build.log");
+    match tokio::fs::try_exists(&path).await {
+        Ok(true) => Some(path.to_string_lossy().into_owned()),
+        Ok(false) => None,
+        Err(e) => {
+            warn!("Failed to check build log {}: {}", path.display(), e);
+            None
+        },
+    }
+}
 
 impl RecorderWorker {
     /// Build a post-build hook command for pushing to a cache
@@ -187,7 +204,7 @@ impl RecorderWorker {
             is_fod: drv_info.is_fod,
             system: drv_info.system.clone(),
             pname: drv_info.pname.clone(),
-            build_log_path: format!("logs/{}/build.log", drv_id.store_path()), /* TODO: Use actual log path */
+            build_log_path: existing_build_log(&self.logs_dir, drv_id).await,
             commit_sha: jobset_info.sha.clone(),
         };
 
@@ -263,5 +280,30 @@ impl RecorderWorker {
         );
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn existing_build_log_points_at_builder_log_or_none() {
+        let logs_dir = tempfile::tempdir().unwrap();
+        let drv_id =
+            drv_id::DrvId::try_from("jd83l3jn2mkn530lgcg0y523jq5qji85-hello-2.12.1.drv").unwrap();
+
+        // No log written yet: unset rather than a nonexistent path.
+        assert_eq!(existing_build_log(logs_dir.path(), &drv_id).await, None);
+
+        let log_dir = logs_dir.path().join(drv_id.drv_hash());
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(log_dir.join("build.log"), "build output").unwrap();
+
+        let expected = log_dir.join("build.log").to_string_lossy().into_owned();
+        assert_eq!(
+            existing_build_log(logs_dir.path(), &drv_id).await,
+            Some(expected)
+        );
     }
 }
