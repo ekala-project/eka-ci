@@ -1,7 +1,9 @@
 [package]
 name = "nix_store"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
@@ -20,3 +22,6 @@ harmonia-store-aterm = { git = "https://github.com/nix-community/harmonia.git" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

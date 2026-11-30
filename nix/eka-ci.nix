@@ -20,10 +20,11 @@
 let
   backendDir = ../backend;
   frontendDir = ../frontend;
+  version = (lib.importTOML (backendDir + "/Cargo.toml")).workspace.package.version;
 
   frontend = stdenv.mkDerivation {
     pname = "eka-ci-frontend";
-    version = "0.1.0";
+    inherit version;
 
     src = lib.fileset.toSource {
       root = frontendDir;
@@ -53,7 +54,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "eka-ci";
-  version = (lib.importTOML (backendDir + "/server/Cargo.toml")).package.version;
+  inherit version;
 
   src = lib.fileset.toSource {
     root = backendDir;
@@ -107,4 +108,13 @@ rustPlatform.buildRustPackage {
 
   # This causes the build to occur again, but in debug mode
   doCheck = false;
+
+  meta = {
+    description = "Continuous Integration server purpose-built for Nix projects";
+    homepage = "https://github.com/ekala-project/eka-ci";
+    changelog = "https://github.com/ekala-project/eka-ci/blob/v${version}/CHANGELOG.md";
+    license = lib.licenses.agpl3Plus;
+    mainProgram = "eka_ci_server";
+    platforms = lib.platforms.linux;
+  };
 }

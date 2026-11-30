@@ -1,7 +1,9 @@
 [package]
 name = "builder_proto"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 prost = "0.13"
@@ -9,3 +11,6 @@ tonic = { version = "0.12", features = ["default"] }
 
 [build-dependencies]
 tonic-build = "0.12"
+
+[lints]
+workspace = true
