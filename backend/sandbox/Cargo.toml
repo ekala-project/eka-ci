@@ -1,8 +1,10 @@
 [package]
 name = "sandbox"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 description = "bwrap + landlock process sandbox used for untrusted Nix evaluation"
+license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "ekaci-sandbox-helper"
@@ -21,3 +23,6 @@ landlock = "0.4.7"
 tempfile = "3"
 tokio = { version = "1.41.0", features = ["full"] }
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

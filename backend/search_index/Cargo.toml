@@ -1,7 +1,9 @@
 [package]
 name = "search_index"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
@@ -11,3 +13,6 @@ tracing = { workspace = true }
 rusqlite = { version = "0.43", features = ["bundled", "column_decltype"] }
 tempfile = "3"
 tokio = { version = "1.41.0", features = ["process", "fs"] }
+
+[lints]
+workspace = true

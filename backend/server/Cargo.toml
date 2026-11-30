@@ -1,10 +1,11 @@
 [package]
 name = "eka_ci_server"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 authors = ["Jonathan Ringer <jonringer117@gmail.com>"]
 description = "Continuous Integration server for Nix"
-repository = "https://github.com/ekala-project/eka-ci"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
@@ -69,3 +70,6 @@ openssl = { version = "0.10.75", features = ["vendored"] }
 rmcp = { version = "3.4", features = ["server", "macros", "transport-streamable-http-server"] }
 rustls = { version = "0.23", features = ["ring"], default-features = false }
 schemars = "1.0"
+
+[lints]
+workspace = true

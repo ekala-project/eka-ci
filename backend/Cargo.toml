@@ -15,6 +15,13 @@ members = [
   "shared",
 ]
 
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/ekala-project/eka-ci"
+homepage = "https://ekala-project.github.io/eka-ci/"
+
 [workspace.dependencies]
 anyhow = "1.0.97"
 clap = { version = "4.5.20", features = ["derive"] }
@@ -25,3 +32,7 @@ tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 thiserror = "2.0.12"
 xdg = "2.5"
+
+[workspace.lints.clippy]
+# Many service constructors and DB helpers take long, flat argument lists by design.
+too_many_arguments = "allow"

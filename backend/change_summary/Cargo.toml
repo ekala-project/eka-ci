@@ -1,7 +1,9 @@
 [package]
 name = "change_summary"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 # Workspace dependencies
@@ -34,3 +36,6 @@ metrics = ["prometheus"]
 [dev-dependencies]
 tokio = { version = "1.41.0", features = ["full", "test-util"] }
 tempfile = "3"
+
+[lints]
+workspace = true

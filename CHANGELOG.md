@@ -1,6 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — Unreleased
+
+### Upgrade notes
+
+- **`require_approval` now defaults to `true`** (server config, CLI flag
+  and the NixOS module option). PRs only build for users on the approved
+  list, which includes `[[admins]]`. Declare `[[admins]]`, or set
+  `require_approval = false` to keep the old behaviour. The server warns
+  at startup when approval is required and no admins are configured
+- Branch and repository globs now include the `/` next to the wildcard:
+  `release/*` no longer matches `releasefoo`, and `myorg/*` no longer
+  matches `myorg-other/repo`
+- NixOS module: a release channel's `forge` only accepts `"github"` (and
+  defaults to it); GitLab and Gitea promotion was never supported and
+  failed at runtime
+- Crate versions are unified at 0.2.0 and the project is licensed
+  AGPL-3.0-or-later, declared in Cargo and Nix package metadata
+
+### Experimental features
+
+- GitLab and Gitea integration is experimental: webhooks are verified and
+  merge/pull requests are recorded, but they do not yet start builds or
+  report statuses
+- The gRPC builder protocol is not served yet, multiple `[[github_apps]]`
+  share the credentials of the first one, and the search index's options
+  table is not generated yet
 
 ### Dependencies
 
@@ -18,9 +43,6 @@
 - `allowed_repos` (for `[[caches]]` and `[[github_apps]]`) accepts glob
   patterns such as `myorg/*`, as documented. It used to match exact names
   only, so the documented example never matched
-- Branch and repository globs now include the `/` next to the wildcard:
-  `release/*` no longer matches `releasefoo`, and `myorg/*` no longer
-  matches `myorg-other/repo`
 - `allowed_branches` on a cache now works. Every push used to be denied
   because the post-build hook never knew the branch. A build is now pushed
   when any evaluation referencing it is of an allowed branch (a push to a
@@ -128,9 +150,7 @@
   `/var/lib/eka-ci`, so the web UI was not served out of the box
 - The missing-webhook-secret warning names the right variable,
   `GITHUB_WEBHOOK_SECRET`
-- A release channel's `forge` only accepts `"github"` (and defaults to
-  it); GitLab and Gitea promotion was never supported and failed at
-  runtime
+- The package has `meta` (description, license, `mainProgram`)
 - Raise the service's `LimitNOFILE` to 65536 (was the 1024 default soft
   limit), which the server exhausted with concurrent `nix` subprocesses
 
@@ -472,7 +492,7 @@
   failure
 - Log orphan warnings when killing remote-targeting `nix-build`
   subprocesses (remote nix-daemon processes may survive)
-## 0.1.0
+## 0.1.0 — 2026-09-05
 
 Initial release. EkaCI is a Nix-native CI system designed to answer
 "should I merge this PR?" as quickly as possible.
