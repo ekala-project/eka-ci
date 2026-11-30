@@ -1,14 +1,10 @@
-# EkaCI Server
+# EkaCI backend
 
-This is intended to be the running EkaCI service
+This is the Rust workspace for EkaCI: the `eka_ci_server` binary, the `ekaci`
+CLI, and their supporting crates.
 
-## Structure
-
-The project is structured as such:
-
-```
-./client       # The cli which allows users to interact with a locally running instance over a unix socket
-./evaluator    # Logic around querying derivations, traversing their graph, and communicating that to other eka services
-./server       # Web server and handles events. Currently also handles PR checkout, nix builds, and database CRUD operations
-./shared       # Mostly shared types and functions which are useful across 2 or more services
-```
+- Crate layout: see the "Project Structure" tree in [`../AGENTS.md`](../AGENTS.md).
+- Architecture and operations: see [`../docs/`](../docs/), starting with
+  [`architecture.md`](../docs/architecture.md).
+- Message flow between services: [`docs/message_flow.md`](docs/message_flow.md).
+- Release channels runbook: [`docs/channels.md`](docs/channels.md).

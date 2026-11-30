@@ -10,15 +10,15 @@ never inject credentials, host paths, or arbitrary commands beyond what the serv
 {
   "jobs": {
     "package-name": {
-      "file": "path/to/file.nix",
-      "attr_path": "optional.attr.path",
-      "allow_eval_failures": false,
+      "file": "/path/to/file.nix",
+      "allow_eval_failures": true,
       "rebuild_strategy": "all",
       "caches": ["cache-id-from-server-config"],
       "size_check": {
         "max_increase_percent": 10.0,
         "base_branch": "main"
-      }
+      },
+      "passthru_tests": { "enable": false }
     }
   },
   "checks": {
@@ -27,9 +27,29 @@ never inject credentials, host paths, or arbitrary commands beyond what the serv
       "command": "command to run",
       "allow_network": false
     }
-  }
+  },
+  "skills": {
+    "skill-name": {
+      "prompt_file": ".ekaci/skills/review.md",
+      "advisory": true
+    }
+  },
+  "flake": {
+    "checks": { "enable": false },
+    "packages": { "enable": false }
+  },
+  "package_change_summary": { "enabled": true },
+  "rebuild_impact": { "enabled": true }
 }
 ```
+
+Every top-level block is optional. Unknown keys (for example a misspelled field) do not
+fail the configuration: Eka CI ignores them and logs a warning naming each one, such as
+`jobs.pkgs.allow_evl_failures`. A value of the wrong type, a missing required field, or
+invalid JSON does fail it.
+
+Checks, skills and flake gates are reported as GitHub check runs and currently run for
+GitHub repositories only.
 
 ## Jobs
 
@@ -37,12 +57,12 @@ A *job* describes a Nix expression to evaluate and the derivations to build from
 
 | Field | Required | Description |
 |---|---|---|
-| `file` | yes | Path to a `.nix` file relative to the repository root. |
-| `attr_path` | no | Optional sub-attribute path inside the file. |
-| `allow_eval_failures` | no | If `true`, evaluation errors do not fail the check. |
-| `rebuild_strategy` | no | Which rebuilt packages a pull request builds: `all` (default) or `direct-referrers`. See [Rebuild strategy](#rebuild-strategy). |
-| `caches` | no | List of cache IDs (defined server-side) to push successful builds to. |
+| `file` | yes | Path of the `.nix` file to evaluate. It must be absolute, where `/` is the repository root: `"/release.nix"`, `"/ci/jobs.nix"`. Relative paths and `..` components are rejected. |
+| `allow_eval_failures` | no | Default `true`: attributes that fail to evaluate are reported but do not fail the evaluation check. Set `false` to fail the evaluation check on any evaluation error. Also accepted as `allow-eval-failures`. |
+| `rebuild_strategy` | no | Which rebuilt packages a pull request builds: `all` (default) or `direct-referrers` (also accepted as `direct_referrers`). See [Rebuild strategy](#rebuild-strategy). |
+| `caches` | no | List of cache IDs (defined server-side) to push successful builds to. See [Cache references](#cache-references). |
 | `size_check` | no | Configures output- and closure-size monitoring. |
+| `passthru_tests` | no | `{ "enable": true }` also evaluates and builds the `passthru.tests` of packages the pull request changes directly (found from `meta.position` and the pull request's diff). Default off. |
 
 ### Size checks
 
@@ -156,12 +176,53 @@ requested through the Nix daemon use the daemon's network either way; see the ca
 `--timeout SECS` (default 1800) limits each check command; `--no-sandbox` runs checks
 directly on the host.
 
+## Skills
+
+A *skill* is an AI review gate. Eka CI sends the pull request's diff and a prompt file
+to a model configured on the server, and posts the verdict as a check run named
+`skill/<name>`. Skills run only for pull requests (they need a base commit to diff
+against).
+
+| Field | Required | Description |
+|---|---|---|
+| `prompt_file` | yes | Path of the prompt or checklist file, relative to the repository root. |
+| `model` | no | ID of a model defined in the server configuration. The server's default model when omitted. |
+| `advisory` | no | Default `false`. When `true`, the check run is neutral instead of passing or failing. |
+
+## Flake outputs
+
+```json
+"flake": {
+  "checks": { "enable": true },
+  "packages": { "enable": true }
+}
+```
+
+With `checks.enable`, every output under the flake's `checks` becomes its own gate;
+with `packages.enable`, every output under `packages` does. Each is built in the check
+sandbox with network access. Both default to `false`.
+
+## Change summary
+
+The `package_change_summary` and `rebuild_impact` blocks tune the change summary posted
+on pull requests. See [Change Summaries](./change-summaries.md#per-repo-configuration)
+for their fields and defaults.
+
 ## Cache references
 
-The `caches` field on a job lists **cache IDs** — string identifiers from the server's
+The `caches` field on a job lists **cache IDs**: string identifiers from the server's
 `[[caches]]` blocks. The repository never sees the underlying credentials, destinations, or
 permissions.
 
-If a job references a cache it is not allowed to push to (per the cache's
-`allowed_repos`/`allowed_branches`), the push is silently skipped and a warning is logged.
-The build itself still succeeds. See [Configuring Caches](./configure-caches.md).
+A push happens only if the cache's permissions allow it:
+
+- `allowed_repos` lists `owner/repo` names or glob patterns (`myorg/*`, `*/repo`, `*`).
+- `allowed_branches` lists branch names or patterns (`main`, `release/*`). A built
+  derivation is pushed if any evaluation that references it is on an allowed branch:
+  a push to a tracked branch, or a pull request's base-branch evaluation. A derivation
+  referenced only by pull request heads has no branch, so it is **not** pushed to a cache
+  with `allowed_branches` set. With `allowed_branches` empty, pull request builds are
+  pushed too (subject to `allowed_repos`).
+
+When a push is not allowed, it is skipped and a warning is logged. The build itself still
+succeeds. See [Configuring Caches](./configure-caches.md).

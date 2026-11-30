@@ -16,8 +16,10 @@ eka-ci/
 │   ├── graph/             # In-memory dependency graph service
 │   ├── nix_store/         # NixStore trait + SubprocessNixStore + DaemonNixStore
 │   ├── proto/             # Protobuf definitions (ekaci/v1/builder.proto)
+│   ├── sandbox/           # bwrap + landlock sandbox, ekaci-sandbox-helper
+│   ├── search_index/      # Search DB generators (packages, files, sqlite)
 │   ├── server/            # Main server crate
-│   │   └── src/search_index/  # Search index generation (post-promotion)
+│   │   └── src/search_index/  # SearchIndexService + upload (post-promotion)
 │   └── shared/            # Shared types across crates
 └── frontend/              # Elm project
 ```
@@ -114,6 +116,8 @@ The `SchedulerService` holds an `Arc<dyn NixStore>` (DaemonNixStore).
 Proto-defined builder self-registration and build dispatch. Builders
 connect via `Join` + `OpenTunnel` (bidirectional stream). The
 `BuilderGrpcService` tracks connected builders in a registry.
+Experimental: the service is not served yet; no gRPC server is started
+in `start_services`, so builds still go through `nix-build`.
 
 **MCP server** (`server/src/mcp/`):
 Streamable HTTP MCP endpoint at `/v1/mcp` for AI agent diagnostics.
@@ -123,15 +127,19 @@ Enabled via `[mcp]` section in `ekaci.toml`. Tools: `list_failing_prs`,
 the `McpHandler` struct holds `DbService` + `logs_dir` and is
 instantiated per-session by `StreamableHttpService`.
 
-**Search index generation** (`server/src/search_index/`):
+**Search index generation** (`server/src/search_index/` + `search_index/` crate):
 Post-channel-promotion service that generates a SQLite database with
 FTS5 indexes for the ekapkgs CLI. `SearchIndexService` receives
 `SearchIndexTask::GenerateIndexes` from `ChannelService` after a
-successful promotion, runs generators (`packages.rs` shells out to
-`nix search`, `files.rs` walks store paths), builds a single
-`search.db` via `sqlite.rs`, and uploads it to a configured
-destination (S3 or local path). Configuration lives in the
-`[search_index]` section of `ekaci.toml`.
+successful promotion, and from the GitHub push webhook
+(`github/webhook/push.rs`) on any push to a channel's target branch.
+It runs the generators in `backend/search_index/src/generators/`
+(`packages.rs` shells out to `nix search`, `files.rs` walks store
+paths), builds a single `search.db` via `sqlite.rs`, and uploads it
+zstd-compressed as `{channel}/search.db.zst` to a configured
+destination (S3 or local path) via `server/src/search_index/upload.rs`.
+The `options` table is always empty (no options generator yet).
+Configuration lives in the `[search_index]` section of `ekaci.toml`.
 
 **Rebuild strategies** (`server/src/nix/strategy/`):
 A job's `rebuild_strategy` (`all` | `direct-referrers`) decides which

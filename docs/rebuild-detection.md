@@ -13,9 +13,10 @@ For each opened or updated pull request, the server:
 3. Diffs the two jobsets, classifying each derivation as one of:
    - **Added** — present at head, missing at base.
    - **Removed** — present at base, missing at head.
-   - **Rebuild** — same attribute but a different `.drv` hash.
-4. For each rebuild target, walks the in-memory dependency graph to compute its
-   *blast radius* — the count of transitive dependents that must also rebuild.
+   - **Rebuild** — same attribute but a different derivation.
+4. For the change summary, computes each changed package's *blast radius*: by default
+   its direct rebuild count, or the full set of transitive dependents when the
+   repository sets `rebuild_impact.compute_full_blast_radius`.
 
 The resulting set of derivations is what gets enqueued for the platform-specific build
 queues, unless the job's [rebuild strategy](#rebuild-strategies) narrows it.
@@ -42,43 +43,12 @@ which rebuilt derivations are built:
   others are recorded as skipped. The change summary still reports the full set of
   rebuilt packages and their blast radius.
 
-## Configuration
-
-Rebuild detection is controlled by a small number of settings in `ekaci.toml`:
-
-```toml
-[rebuild]
-# Maximum number of derivations to rebuild before classifying a PR as
-# "wide" and skipping per-package builds.
-max_rebuild_count = 20000
-
-# Skip rebuild evaluation entirely for PRs that touch any of these paths.
-skip_paths = ["doc/**", "**/CHANGELOG.md"]
-```
-
-The exact set of available settings is evolving; consult the source of truth at
-`backend/server/src/config.rs`. Repositories can additionally constrain rebuild detection
-via `change_set` rules, allowing maintainers to mark certain files as "rebuild-only" or
-"docs-only" without re-evaluating Nix.
-
-## Change sets
-
-A *change set* is a per-repository declaration of which file globs map to which kind of
-change. They are evaluated cheaply from the Git diff before a full Nix evaluation runs.
-Typical uses:
-
-- Marking `README.md` and `doc/**/*.md` as documentation-only.
-- Marking `flake.lock` updates as triggering a full rebuild.
-- Treating CI-only files (like `.github/**`) as no-op.
-
-When a PR's diff is fully covered by change-set rules that imply "no rebuild", Eka CI can
-skip the build phase entirely and post a "no rebuilds expected" change summary.
-
 ## Metrics
 
-Rebuild detection emits Prometheus metrics; see [Monitoring & Metrics](./monitoring.md) for
-the exact metric names. Useful series include rebuild counts per system, blast-radius
-histograms, and skip-due-to-change-set counters.
+Rebuild-impact analysis emits Prometheus metrics at `/v1/metrics`, including
+`eka_ci_rebuild_impact_traversal_duration_seconds` (per system) and
+`eka_ci_rebuild_impact_seeds_total`. See [Change Summaries](./change-summaries.md#metrics)
+and [Monitoring & Metrics](./monitoring.md).
 
 ## Related
 

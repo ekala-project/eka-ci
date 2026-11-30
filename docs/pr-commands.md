@@ -9,14 +9,15 @@ feedback users should expect.
 
 | Command | Purpose |
 |---|---|
-| `@eka-ci merge` | Queue the PR to be merged once CI passes, using the repository's default merge method (or the configured default `squash`). |
+| `@eka-ci merge` | Queue the PR to be merged once CI passes, using the PR's stored merge-method preference, or `squash` (see [Merge method selection](#merge-method-selection)). |
 | `@eka-ci merge merge` | Same, with an explicit `merge` (merge-commit) method. |
 | `@eka-ci merge squash` | Same, with an explicit `squash` method. |
 | `@eka-ci merge rebase` | Same, with an explicit `rebase` method. |
 | `@eka-ci merge cancel` | Withdraw a previously-issued `@eka-ci merge` request. |
 
-The bot mention is case-insensitive (`@eka-ci`, `@Eka-CI`, `@EKA-CI` all
-work). The command verb and method are also case-insensitive.
+The bot handle is always `@eka-ci`, whatever your GitHub App is named. The
+mention is case-insensitive (`@eka-ci`, `@Eka-CI`, `@EKA-CI` all work). The
+command verb and method are also case-insensitive.
 
 ## Where commands are accepted
 
@@ -106,8 +107,11 @@ this order of preference:
 
 1. The method explicitly given in the comment (`merge` / `squash` /
    `rebase`), if any.
-2. The PR's stored merge-method preference (set via the UI), if any.
-3. `squash` (the default fallback).
+2. The PR's stored merge-method preference, if any. Enabling auto-merge in
+   the web UI stores one (the server's `default_merge_method` when none is
+   chosen).
+3. `squash`. The server's `default_merge_method` setting is not consulted
+   for comment-driven merges.
 
 If the selected method is disabled in the repository's merge settings,
 the bot logs a warning and skips auto-merge. No comment is posted in
@@ -136,6 +140,9 @@ auto-merge evaluator, which still requires:
 
 - The head commit's jobset has fully concluded with no failing
   new-or-changed jobs (`pr_head_build_succeeded`).
+- The PR changes at least one package. A PR whose head evaluation reports
+  no changed packages (for example a documentation-only change) is never
+  merged by eka-ci; merge it by hand.
 - The merge method selected is allowed by the repository settings.
 - Any other CI gates configured on the commit are passing (these are
   enforced by GitHub's own branch-protection rules independently of
@@ -223,7 +230,7 @@ Looks good to me!
 @eka-ci merge squash
 ```
 
-Queue the repository-default merge method:
+Queue a merge with the default method (stored preference, else `squash`):
 
 ```
 @eka-ci merge

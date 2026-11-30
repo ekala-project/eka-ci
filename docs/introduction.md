@@ -21,7 +21,8 @@ that workflow with a small set of strong signals attached directly to each pull 
 ## What Eka CI provides
 
 - **GitHub App integration** — webhook-based event handling, check runs, merge queue support,
-  and fine-grained credential management.
+  and fine-grained credential management. GitLab and Gitea support is experimental: webhooks
+  are accepted, but no builds or statuses are reported yet.
 - **Nix-aware build orchestration** — dependency graph tracking with an LRU cache, multi-tier
   build queues, dedicated FOD queue, remote builders, and `requiredSystemFeatures` support.
 - **Binary cache integration** — S3, Cachix, and Attic, with credential sources ranging from
@@ -34,13 +35,15 @@ that workflow with a small set of strong signals attached directly to each pull 
 
 ## Components
 
-Eka CI is a Cargo workspace with two main binaries:
+Eka CI is a Cargo workspace that builds three binaries:
 
-- `eka-ci-server` — the long-running CI server that talks to GitHub and orchestrates builds.
-- `ekaci` — a CLI client that talks to the server over a Unix socket.
+- `eka_ci_server` — the long-running CI server that talks to GitHub and orchestrates builds.
+- `ekaci` — a CLI client that talks to the server over its Unix socket and HTTP API.
+- `ekaci-sandbox-helper` — applies landlock inside the evaluation and check sandbox; the
+  server runs it, you never call it directly.
 
-A web frontend (Elm) lives alongside but is partially implemented; the HTTP API and
-WebSocket endpoints are the supported integration surface today.
+The package also bundles a web UI (Elm), which the server serves from `/` next to the HTTP
+API (`/v1/...`).
 
 ## How to read these docs
 

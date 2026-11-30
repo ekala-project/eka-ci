@@ -1,29 +1,31 @@
-# Configuring Caches in EKA-CI
+# Configuring Caches
 
-This guide explains how to configure binary caches for EKA-CI, allowing build outputs to be pushed to various cache backends.
+This guide explains how to configure binary caches so that Eka CI pushes successful build
+outputs to them.
 
 ## Overview
 
-EKA-CI uses a **two-tier configuration model** for security:
+Eka CI uses a **two-tier configuration model** for security:
 
-1. **Server Configuration** (trusted): Defines available caches, credentials, and permissions
-2. **Repository Configuration** (untrusted): References caches by ID only
+1. **Server configuration** (trusted, `ekaci.toml`): defines the available caches, their
+   credentials and which repositories and branches may use them.
+2. **Repository configuration** (untrusted, `.ekaci/config.json`): references caches by ID
+   only.
 
-This separation ensures that repository contributors cannot inject arbitrary commands or access credentials directly.
+Repository contributors therefore cannot run arbitrary push commands, read credentials, push
+to caches they are not permitted to use, or define new caches.
 
-## Server Configuration
+## Server configuration
 
-Cache definitions are stored in the server configuration file (typically `~/.config/ekaci/ekaci.toml` or specified via `--config-file`).
-
-### Basic Structure
+Caches are defined in the server configuration file (`~/.config/ekaci/ekaci.toml` by
+default, or the file given with `--config-file`). Remember that TOML inline tables must stay
+on one line; use `[caches.credentials]` sub-tables for longer values.
 
 ```toml
-# Security settings for hook execution
 [security]
-max_hook_timeout_seconds = 300  # Maximum time for cache push operations
-audit_hooks = true              # Enable audit logging of all cache operations
+max_hook_timeout_seconds = 300  # wall-clock limit for each push
+audit_hooks = true              # structured audit log for every push
 
-# Cache definitions
 [[caches]]
 id = "production-s3"
 cache_type = "nix-copy"
@@ -37,136 +39,129 @@ destination = "my-cache-name"
 credentials = { cachix-token = { env_var = "CACHIX_AUTH_TOKEN" } }
 ```
 
-## Cache Types
+Destinations are validated at startup: URLs must use `s3`, `https`, `http`, `ssh` or `ssh-ng`,
+bare names are only accepted for `cachix`, and hosts that are private, loopback or link-local
+are rejected unless `[security] allow_private_cache_hosts = true`.
 
-### 1. Nix Copy (S3/HTTP Binary Caches)
+## Cache types
 
-Uses `nix copy` to push derivations to S3-compatible storage or HTTP binary caches.
+### Nix copy (S3 and HTTP binary caches)
+
+Runs `nix copy --to <destination> <outputs>`.
 
 ```toml
 [[caches]]
 id = "s3-cache"
 cache_type = "nix-copy"
 destination = "s3://my-bucket/nix-cache?region=us-west-2"
-
-# Option 1: Environment variables
-[caches.credentials]
-env = { vars = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] }
-
-# Option 2: AWS profile
-# [caches.credentials]
-# aws-profile = { profile = "production" }
-
-# Option 3: Credential file
-# [caches.credentials]
-# file = { path = "/etc/eka-ci/aws-credentials" }
+credentials = { env = { vars = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] } }
 ```
 
-**Supported S3 destinations:**
-- `s3://bucket/path?region=REGION` - S3 with explicit region
-- `s3://bucket/path?profile=PROFILE` - S3 using AWS profile
-- `s3://bucket/path?endpoint=URL` - S3-compatible services (MinIO, etc.)
+Useful S3 destination forms:
+- `s3://bucket/path?region=REGION`
+- `s3://bucket/path?endpoint=URL` for S3-compatible services such as MinIO
 
-**HTTP binary caches:**
-```toml
-[[caches]]
-id = "http-cache"
-cache_type = "nix-copy"
-destination = "https://cache.example.com"
-credentials = { none = {} }  # Public cache, no auth needed
-```
+Push commands only see the variables produced by the credential source (see
+[What a push hook receives](#what-a-push-hook-receives)), so supply AWS keys through the
+credential source rather than `?profile=` or `~/.aws`.
 
-### 2. Cachix
+### Cachix
 
-Uses Cachix for binary cache storage with built-in authentication.
+Runs `cachix push <destination> <outputs>`.
 
 ```toml
 [[caches]]
 id = "my-cachix"
 cache_type = "cachix"
-destination = "my-cache-name"  # Your Cachix cache name
-
-[caches.credentials]
-cachix-token = { env_var = "CACHIX_AUTH_TOKEN" }
+destination = "my-cache-name"
+credentials = { cachix-token = { env_var = "CACHIX_AUTH_TOKEN" } }
 ```
 
-**Getting a Cachix token:**
-1. Sign up at [cachix.org](https://cachix.org)
-2. Create a cache
-3. Generate an auth token
-4. Set `CACHIX_AUTH_TOKEN` environment variable when running EKA-CI
+The `cachix-token` source reads the named variable from the server's environment and passes
+it to `cachix` as `CACHIX_AUTH_TOKEN`.
 
-### 3. Attic
+### Attic
 
-Uses Attic for self-hosted binary caches.
+Runs `attic push <destination> <outputs>`.
 
 ```toml
 [[caches]]
 id = "attic-cache"
 cache_type = "attic"
 destination = "https://attic.example.com/my-cache"
-
-[caches.credentials]
-env = { vars = ["ATTIC_TOKEN"] }
+credentials = { env = { vars = ["ATTIC_TOKEN"] } }
 ```
 
-## Credential Sources
+`attic` must be able to authenticate from the variables the credential source provides.
 
-EKA-CI supports multiple credential sources, including secure secret management systems to avoid storing plain-text credentials.
+## Credential sources
 
-### HashiCorp Vault (Recommended for Production)
+Every source produces a set of `NAME=value` pairs that become the push command's
+environment.
 
-Retrieve credentials from HashiCorp Vault:
+### Environment variables
 
 ```toml
-[[caches]]
-id = "s3-cache"
-cache_type = "nix-copy"
-destination = "s3://my-bucket/nix-cache?region=us-east-1"
-
 [caches.credentials]
-vault = {
-    address = "https://vault.example.com:8200",
-    secret_path = "secret/data/eka-ci/s3-cache",
-    token_env = "VAULT_TOKEN",  # Optional, defaults to VAULT_TOKEN
-    namespace = "prod"          # Optional, for Vault Enterprise
-}
+env = { vars = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] }
 ```
 
-**Vault secret format** (KV v2):
-```json
-{
-  "data": {
-    "AWS_ACCESS_KEY_ID": "AKIAIOSFODNN7EXAMPLE",
-    "AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-  }
-}
+Reads the listed variables from the server's environment (for example from a systemd
+`EnvironmentFile=`). Startup is not affected, but the push fails if a variable is missing.
+
+### File
+
+```toml
+[caches.credentials]
+file = { path = "/etc/eka-ci/cache-credentials" }
 ```
 
-**Benefits:**
-- Secrets never stored on disk in plain text
-- Automatic secret rotation support
-- Audit logging of secret access
-- Fine-grained access control
+The file is either a JSON object of strings or `KEY=VALUE` lines (one value per line, `#`
+comments allowed):
+
+```
+AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+```
+
+Make it readable only by the service user (`chmod 600`).
+
+### HashiCorp Vault
+
+```toml
+[caches.credentials.vault]
+address = "https://vault.example.com:8200"
+secret_path = "eka-ci/s3-cache"
+token_env = "VAULT_TOKEN"   # optional, default VAULT_TOKEN
+namespace = "prod"          # optional, Vault Enterprise
+```
+
+The secret is read from the KV v2 engine mounted at `secret`, so `secret_path` is relative to
+that mount (do not prefix it with `secret/` or `secret/data/`). Other mounts are not
+supported. All keys of the secret become variables:
+
+```bash
+vault kv put secret/eka-ci/s3-cache \
+  AWS_ACCESS_KEY_ID="AKIA..." \
+  AWS_SECRET_ACCESS_KEY="wJal..."
+
+vault policy write eka-ci - <<EOF
+path "secret/data/eka-ci/*" {
+  capabilities = ["read"]
+}
+EOF
+```
 
 ### AWS Secrets Manager
 
-Retrieve credentials from AWS Secrets Manager:
-
 ```toml
-[[caches]]
-id = "s3-cache"
-cache_type = "nix-copy"
-destination = "s3://my-bucket/nix-cache?region=us-east-1"
-
-[caches.credentials]
-aws-secrets-manager = {
-    secret_name = "eka-ci/s3-cache-credentials",
-    region = "us-east-1"  # Optional, defaults to AWS_REGION env var
-}
+[caches.credentials.aws-secrets-manager]
+secret_name = "eka-ci/s3-cache-credentials"
+region = "us-east-1"   # optional, defaults to the AWS SDK's region resolution
 ```
 
-**Secret format** (JSON):
+The secret must be a JSON object of strings:
+
 ```json
 {
   "AWS_ACCESS_KEY_ID": "AKIAIOSFODNN7EXAMPLE",
@@ -174,205 +169,90 @@ aws-secrets-manager = {
 }
 ```
 
-**Benefits:**
-- Native AWS integration
-- Automatic encryption at rest
-- IAM-based access control
-- Secret rotation with Lambda
+The server authenticates to Secrets Manager with the standard AWS SDK credential chain
+(environment, profile, instance role).
 
-### systemd Credentials (Linux Systems)
-
-Use systemd's encrypted credentials feature:
+### systemd credentials
 
 ```toml
-[[caches]]
-id = "s3-cache"
-cache_type = "nix-copy"
-destination = "s3://my-bucket/nix-cache?region=us-east-1"
-
 [caches.credentials]
 systemd-credential = { name = "s3-cache-creds" }
 ```
 
-**Setup:**
-```bash
-# Encrypt credential
-echo -n "AWS_ACCESS_KEY_ID=AKIA...
-AWS_SECRET_ACCESS_KEY=wJal..." | \
-  systemd-creds encrypt --name=s3-cache-creds - \
-  /etc/credstore.encrypted/s3-cache-creds
+Reads `$CREDENTIALS_DIRECTORY/<name>`. The content must be a **JSON object** to yield several
+variables; any other content becomes a single variable named after the credential.
 
-# Service loads it automatically
-systemctl restart eka-ci.service
+```bash
+printf '%s' '{"AWS_ACCESS_KEY_ID":"AKIA...","AWS_SECRET_ACCESS_KEY":"wJal..."}' \
+  | systemd-creds encrypt --name=s3-cache-creds - /etc/credstore.encrypted/s3-cache-creds
 ```
 
-**Benefits:**
-- Encrypted at rest with TPM2 or system key
-- Integrated with systemd services
-- No external dependencies
-- OS-level security
+Load it into the unit with `LoadCredentialEncrypted=s3-cache-creds` (or, with the NixOS module,
+`services.eka-ci.credentials`).
 
-### Instance Metadata Service (Cloud VMs)
-
-Use IAM roles/service accounts without explicit credentials:
+### Instance metadata (AWS EC2 only)
 
 ```toml
 [[caches]]
 id = "s3-cache"
 cache_type = "nix-copy"
-destination = "s3://my-bucket/nix-cache?region=us-east-1"
-
-[caches.credentials]
-instance-metadata = {}
+destination = "s3://my-cache/nix?region=us-east-1"
+credentials = "instance-metadata"
 ```
 
-**Supported platforms:**
-- AWS EC2 with IAM roles
-- Google Cloud with service accounts
-- Azure VMs with managed identities
+Uses the AWS SDK's default chain (on EC2, the instance role) and passes the resulting
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. GCP and Azure metadata
+services are not supported.
 
-**Benefits:**
-- No credentials to manage
-- Automatic credential rotation
-- Follows cloud best practices
-- Reduced attack surface
-
-### Environment Variables
-
-Read credentials from environment variables (simple but less secure):
-
-```toml
-[caches.credentials]
-env = { vars = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] }
-```
-
-**Note:** Environment variables are visible in `/proc/<pid>/environ` and process listings.
-
-### File-based Credentials
-
-Read credentials from a file (ensure proper file permissions):
-
-```toml
-[caches.credentials]
-file = { path = "/etc/eka-ci/cache-credentials" }
-```
-
-**File format:** Key-value pairs, one per line
-```
-AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
-AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
-```
-
-**Security:** Set file permissions to `600` (readable only by EKA-CI user):
-```bash
-chmod 600 /etc/eka-ci/cache-credentials
-chown ekaci:ekaci /etc/eka-ci/cache-credentials
-```
-
-### AWS Profile
-
-Use credentials from `~/.aws/credentials`:
+### AWS profile
 
 ```toml
 [caches.credentials]
 aws-profile = { profile = "production" }
 ```
 
-**AWS credentials file** (`~/.aws/credentials`):
-```ini
-[production]
-aws_access_key_id = AKIAIOSFODNN7EXAMPLE
-aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
-region = us-west-2
-```
+Reads the named section of `$HOME/.aws/credentials` (of the service user) and maps
+`aws_access_key_id`, `aws_secret_access_key` and `aws_session_token` to the usual variables.
 
-### Cachix Token
-
-Specific to Cachix authentication:
+### No authentication
 
 ```toml
-[caches.credentials]
-cachix-token = { env_var = "CACHIX_AUTH_TOKEN" }
+credentials = "none"
 ```
 
-### No Authentication
+For destinations that need no credentials.
 
-For public caches that don't require authentication:
+## Cache permissions
 
-```toml
-[caches.credentials]
-none = {}
-```
-
-## Credential Source Comparison
-
-| Method | Security | Complexity | Rotation | Audit | Best For |
-|--------|----------|------------|----------|-------|----------|
-| HashiCorp Vault | ⭐⭐⭐⭐⭐ | Medium | Automatic | Yes | Enterprise production |
-| AWS Secrets Manager | ⭐⭐⭐⭐⭐ | Low | Automatic | Yes | AWS environments |
-| systemd Credentials | ⭐⭐⭐⭐ | Medium | Manual | Limited | Linux systemd systems |
-| Instance Metadata | ⭐⭐⭐⭐⭐ | Low | Automatic | Yes | Cloud VMs |
-| AWS Profile | ⭐⭐⭐ | Low | Manual | No | Development |
-| Environment Variables | ⭐⭐ | Low | Manual | No | Development/testing |
-| File-based | ⭐⭐ | Low | Manual | No | Simple deployments |
-
-## Cache Permissions
-
-Control which repositories and branches can use each cache.
-
-### Allow All (Default)
+Control which repositories and branches may push to each cache:
 
 ```toml
-[[caches]]
-id = "public-cache"
-# ... other config ...
-
-[caches.permissions]
-allow_all = true  # Any repository can use this cache
-```
-
-### Specific Repositories
-
-```toml
-[[caches]]
-id = "org-cache"
-# ... other config ...
-
 [caches.permissions]
 allow_all = false
-allowed_repos = [
-    "myorg/repo1",
-    "myorg/repo2",
-    "anotherorg/special-repo"
-]
+allowed_repos = ["myorg/*", "anotherorg/special-repo"]
+allowed_branches = ["main", "release/*"]
 ```
 
-### Branch Restrictions
+- `allow_all = true` (the default when the table is present) ignores both lists.
+- `allowed_repos` matches `owner/repo`; an empty list allows every repository.
+- `allowed_branches` matches branch names; an empty list allows every branch, including PR
+  builds.
+- Patterns: an exact name, `*`, `prefix/*` or `*/suffix`. The slash is part of the match, so
+  `release/*` does not match `releasefoo` and `myorg/*` does not match `myorg-other/repo`.
+  Other wildcard positions are not supported: `myorg/prod-*` is compared literally.
 
-```toml
-[[caches]]
-id = "production-cache"
-# ... other config ...
+**How branches are decided.** When a derivation finishes building, Eka CI looks at every
+evaluation (jobset) that references it and allows the push if **any** of them passes. An
+evaluation of a push to a tracked branch, or of a PR's base branch, carries that branch name.
+A PR head evaluation carries no branch. Consequently:
 
-[caches.permissions]
-allow_all = false
-allowed_repos = ["myorg/myrepo"]
-allowed_branches = [
-    "main",           # Exact match
-    "release/*",      # Prefix wildcard
-    "*"               # Match all branches (if repo is allowed)
-]
-```
+- with `allowed_branches` set, a derivation that only appears in PR heads is **not** pushed;
+  it is pushed once the same derivation is built for an allowed branch;
+- with `allowed_branches` empty, PR builds are pushed (subject to `allowed_repos`).
 
-**Branch pattern syntax:**
-- `main` - Exact match only
-- `release/*` - Matches `release/v1.0`, `release/v2.0`, etc.
-- `*/hotfix` - Matches any branch ending with `/hotfix`
-- `*` - Matches all branches
+## Repository configuration
 
-## Repository Configuration
-
-In your repository's `.ekaci/config.json`, reference caches by ID:
+In `.ekaci/config.json`, reference caches by ID per job:
 
 ```json
 {
@@ -380,32 +260,74 @@ In your repository's `.ekaci/config.json`, reference caches by ID:
     "my-package": {
       "file": "default.nix",
       "caches": ["production-s3", "public-cachix"]
-    },
-    "another-package": {
-      "file": "package.nix",
-      "caches": ["production-s3"]
     }
   }
 }
 ```
 
-**Security Note:** Repository contributors can only reference cache IDs. They cannot:
-- Define arbitrary commands
-- Access credentials
-- Push to caches they don't have permission for
-- Create new caches
+Unknown cache IDs are skipped with a warning.
 
-## Complete Examples
+## How pushes run
 
-### Example 1: Public Open Source Project
+Each entry in a job's `caches` list becomes a **post-build push hook**:
+
+1. After a derivation builds successfully, the recorder loads the job configuration stored
+   for it (the job's `caches` list).
+2. For each cache ID it looks up the server's `[[caches]]` entry, checks the permissions
+   above, loads the credentials (fresh for every build) and builds the command for the cache
+   type (`nix copy --to`, `cachix push` or `attic push`, followed by the output paths).
+3. It queries the derivation's output paths from the Nix store and hands all hooks to the hook
+   executor. Builds are never blocked or failed by a push.
+4. The executor runs the hooks one after another, each with the
+   `[security] max_hook_timeout_seconds` limit, and records the result.
+
+Only these server-defined cache pushes exist; repositories cannot define their own hook
+commands.
+
+### What a push hook receives
+
+The command runs directly (no shell) with a **cleared environment** containing only:
+
+| Variable | Value |
+| --- | --- |
+| credential variables | Everything the cache's credential source produced |
+| `DRV_PATH` | The derivation path |
+| `OUT_PATHS` | Space-separated output paths |
+| `EKA_JOB_NAME` | Job name from `.ekaci/config.json` |
+| `EKA_IS_FOD` | `true` or `false` |
+| `EKA_SYSTEM` | Build platform, e.g. `x86_64-linux` |
+| `EKA_PNAME` | Package name, when known |
+| `EKA_BUILD_LOG_PATH` | Build log location (approximate) |
+| `EKA_COMMIT_SHA` | Commit that was evaluated |
+
+Of the server's own environment, only `PATH` and `HOME` are inherited; everything else
+(including other secrets) is withheld. `cachix` and `attic` are not bundled with EkaCI: put
+them on the service's `PATH` (for example `systemd.services.eka-ci.path`) if you use those
+cache types. Each output path is passed to the push command as a separate argument.
+
+### Logs
+
+Each run writes its output to `{logs_dir}/{drv_hash}/hook-push-<cache id>.log`, also
+available from the API at `/v1/logs/{drv}/hooks/push-<cache id>` and listed by
+`/v1/drvs/{drv}/hooks`. In the server log, look for (the first line needs `RUST_LOG=debug`):
+
+```
+DEBUG Sent hook task for drv /nix/store/...-foo.drv (job: my-package)
+INFO  Executing 1 hooks for drv: /nix/store/...-foo.drv (job: my-package)
+INFO  Hook 'push-production-s3' succeeded for drv /nix/store/...-foo.drv (exit_code: 0)
+WARN  Hook 'push-production-s3' failed for drv ... (exit_code: 1)
+WARN  Permission denied for cache 'prod-cache' in myorg/myrepo: Branch information required for cache prod-cache but not provided
+WARN  Cache ID 'nonexistent-cache' not found in server registry, skipping
+```
+
+With `audit_hooks = true` there are also structured `hook_execution_start`,
+`hook_execution_complete`, `hook_execution_timeout` and `hook_execution_error` events.
+
+## Complete examples
+
+### Public open source project
 
 ```toml
-# Server config: ~/.config/ekaci/ekaci.toml
-
-[security]
-max_hook_timeout_seconds = 300
-audit_hooks = true
-
 [[caches]]
 id = "public-cachix"
 cache_type = "cachix"
@@ -414,27 +336,9 @@ credentials = { cachix-token = { env_var = "CACHIX_AUTH_TOKEN" } }
 permissions = { allow_all = true }
 ```
 
-```json
-// Repository config: .ekaci/config.json
-{
-  "jobs": {
-    "stdenv": {
-      "file": "default.nix",
-      "caches": ["public-cachix"]
-    }
-  }
-}
-```
-
-### Example 2: Private Company Repository
+### Private company caches
 
 ```toml
-# Server config: /etc/eka-ci/ekaci.toml
-
-[security]
-max_hook_timeout_seconds = 600
-audit_hooks = true
-
 [[caches]]
 id = "dev-cache"
 cache_type = "nix-copy"
@@ -446,16 +350,18 @@ permissions = { allow_all = false, allowed_repos = ["company/*"] }
 id = "prod-cache"
 cache_type = "nix-copy"
 destination = "s3://company-prod-cache/nix?region=us-east-1"
-credentials = { aws-profile = { profile = "production" } }
+
+[caches.credentials.vault]
+address = "https://vault.company.internal:8200"
+secret_path = "eka-ci/prod-s3"
 
 [caches.permissions]
 allow_all = false
-allowed_repos = ["company/backend", "company/frontend"]
+allowed_repos = ["company/*"]
 allowed_branches = ["main", "release/*"]
 ```
 
 ```json
-// Repository config: .ekaci/config.json
 {
   "jobs": {
     "backend": {
@@ -466,322 +372,43 @@ allowed_branches = ["main", "release/*"]
 }
 ```
 
-### Example 3: Production with HashiCorp Vault
+PR builds go to `dev-cache` only; builds of `main` and `release/*` go to both.
 
-Secure production setup using Vault for secret management:
-
-```toml
-# Server config: /etc/eka-ci/ekaci.toml
-
-[security]
-max_hook_timeout_seconds = 600
-audit_hooks = true
-
-[[caches]]
-id = "prod-s3"
-cache_type = "nix-copy"
-destination = "s3://company-prod-cache/nix?region=us-east-1"
-
-[caches.credentials]
-vault = {
-    address = "https://vault.company.internal:8200",
-    secret_path = "secret/data/eka-ci/prod-s3",
-    namespace = "production"
-}
-
-[caches.permissions]
-allow_all = false
-allowed_repos = ["company/backend", "company/frontend"]
-allowed_branches = ["main", "release/*"]
-
-[[caches]]
-id = "staging-s3"
-cache_type = "nix-copy"
-destination = "s3://company-staging-cache/nix?region=us-east-1"
-
-[caches.credentials]
-vault = {
-    address = "https://vault.company.internal:8200",
-    secret_path = "secret/data/eka-ci/staging-s3",
-    namespace = "production"
-}
-
-[caches.permissions]
-allow_all = false
-allowed_repos = ["company/*"]
-allowed_branches = ["develop", "feature/*", "main"]
-```
-
-**Vault setup:**
-```bash
-# Store S3 credentials in Vault
-vault kv put secret/eka-ci/prod-s3 \
-  AWS_ACCESS_KEY_ID="AKIA..." \
-  AWS_SECRET_ACCESS_KEY="wJal..."
-
-vault kv put secret/eka-ci/staging-s3 \
-  AWS_ACCESS_KEY_ID="AKIA..." \
-  AWS_SECRET_ACCESS_KEY="wJal..."
-
-# Grant EKA-CI service access
-vault policy write eka-ci-policy - <<EOF
-path "secret/data/eka-ci/*" {
-  capabilities = ["read"]
-}
-EOF
-
-vault token create -policy=eka-ci-policy
-```
-
-**Repository config:**
-```json
-{
-  "jobs": {
-    "backend": {
-      "file": "backend.nix",
-      "caches": ["staging-s3", "prod-s3"]
-    }
-  }
-}
-```
-
-### Example 4: Multi-Cache Strategy
-
-Push to both a fast internal cache and a public Cachix:
+### EC2 instance role
 
 ```toml
-[[caches]]
-id = "internal-s3"
-cache_type = "nix-copy"
-destination = "s3://internal-cache/nix?region=us-west-2&endpoint=https://minio.internal"
-credentials = { env = { vars = ["MINIO_ACCESS_KEY", "MINIO_SECRET_KEY"] } }
-permissions = { allow_all = false, allowed_repos = ["myorg/*"] }
-
-[[caches]]
-id = "public-fallback"
-cache_type = "cachix"
-destination = "myorg-public"
-credentials = { cachix-token = { env_var = "CACHIX_AUTH_TOKEN" } }
-permissions = { allow_all = false, allowed_repos = ["myorg/*"] }
-```
-
-```json
-{
-  "jobs": {
-    "my-app": {
-      "file": "default.nix",
-      "caches": ["internal-s3", "public-fallback"]
-    }
-  }
-}
-```
-
-### Example 5: Cloud VM with IAM Roles
-
-AWS EC2 instance using IAM role (no credentials needed):
-
-```toml
-# Server config on EC2 instance
-
-[security]
-max_hook_timeout_seconds = 300
-audit_hooks = true
-
 [[caches]]
 id = "s3-cache"
 cache_type = "nix-copy"
 destination = "s3://my-cache/nix?region=us-east-1"
-credentials = { instance-metadata = {} }  # Uses EC2 IAM role
+credentials = "instance-metadata"
 permissions = { allow_all = true }
 ```
 
-**Required IAM role policy:**
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Action": [
-      "s3:PutObject",
-      "s3:GetObject",
-      "s3:ListBucket"
-    ],
-    "Resource": [
-      "arn:aws:s3:::my-cache/*",
-      "arn:aws:s3:::my-cache"
-    ]
-  }]
-}
-```
-
-## Operational Considerations
-
-### Setting Environment Variables
-
-When running EKA-CI as a systemd service:
-
-```ini
-# /etc/systemd/system/eka-ci.service
-[Service]
-Environment="AWS_ACCESS_KEY_ID=AKIA..."
-Environment="AWS_SECRET_ACCESS_KEY=wJal..."
-Environment="CACHIX_AUTH_TOKEN=eyJ..."
-EnvironmentFile=/etc/eka-ci/secrets.env
-```
-
-### Secrets Management
-
-**Recommended: Use secure credential sources** (see [Credential Sources](#credential-sources) section)
-
-Production deployments should use one of:
-- **HashiCorp Vault** - Enterprise secret management with rotation and audit
-- **AWS Secrets Manager** - Native AWS secret storage
-- **systemd Credentials** - Encrypted credentials with TPM2 support
-- **Instance Metadata** - Cloud IAM roles (no credentials to manage)
-
-**For development/testing only:**
-
-Environment file:
-```bash
-# /etc/eka-ci/secrets.env
-AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
-AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
-CACHIX_AUTH_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
-```
-
-**Warning:** Plain-text environment files and environment variables should only be used for development. Production systems should use Vault, AWS Secrets Manager, systemd credentials, or instance metadata.
-
-### Monitoring and Auditing
-
-When `audit_hooks = true`, all cache operations are logged:
-
-```
-[INFO] Sent hook task for drv /nix/store/abc-foo.drv (job: my-package)
-[WARN] Permission denied for cache 'prod-cache' in myorg/myrepo: Branch develop is not allowed
-[WARN] Cache ID 'nonexistent-cache' not found in server registry, skipping
-```
-
-### Testing Cache Configuration
-
-1. **Verify server config loads:**
-   ```bash
-   eka-ci-server --config-file ekaci.toml
-   # Check logs for "Loading configuration file from..."
-   ```
-
-2. **Test permissions:**
-   Create a test PR and check logs for permission warnings
-
-3. **Verify credentials:**
-   ```bash
-   # For S3
-   nix copy /nix/store/some-drv --to 's3://bucket/path?region=us-east-1'
-
-   # For Cachix
-   cachix push my-cache /nix/store/some-drv
-   ```
+The role needs `s3:PutObject`, `s3:GetObject` and `s3:ListBucket` on the bucket.
 
 ## Troubleshooting
 
-### Cache push fails silently
+**Nothing is pushed.** Check that the cache ID in `.ekaci/config.json` matches the server
+config, that the permissions allow the repository and branch (remember that PR-only builds
+are not pushed when `allowed_branches` is set), and look for the log lines above.
 
-Check that:
-1. Cache ID in `.ekaci/config.json` matches server config
-2. Repository has permission to use the cache
-3. Credentials are valid and accessible
-4. Server logs show the hook execution
+**Credentials not found.** `Environment variable AWS_ACCESS_KEY_ID not found` means the
+server process lacks the variable; check `Environment=` / `EnvironmentFile=` in the unit.
 
-### Permission denied
+**Timeouts.** `Hook execution timed out` means the push exceeded
+`max_hook_timeout_seconds`; raise it or check connectivity to the destination.
 
-```
-[WARN] Permission denied for cache 'prod-cache' in myorg/myrepo
-```
+**Verify credentials by hand** with the same values:
 
-**Solutions:**
-- Add repository to `allowed_repos` list
-- Check branch name matches `allowed_branches` pattern
-- Set `allow_all = true` if appropriate
-
-### Credentials not found
-
-```
-[ERROR] Failed to execute hook: Environment variable AWS_ACCESS_KEY_ID not set
+```bash
+nix copy --to 's3://bucket/path?region=us-east-1' /nix/store/...-some-output
+cachix push my-cache /nix/store/...-some-output
 ```
 
-**Solutions:**
-- Ensure environment variables are set when starting server
-- Check systemd service file for `Environment=` or `EnvironmentFile=`
-- Verify file paths for file-based credentials
+## Further reading
 
-### Timeout errors
-
-```
-[WARN] Hook execution timed out after 300 seconds
-```
-
-**Solutions:**
-- Increase `max_hook_timeout_seconds` in security config
-- Check network connectivity to cache destination
-- Verify cache backend is responsive
-
-## Security Best Practices
-
-1. **Use minimal permissions**: Only grant cache access to repositories that need it
-2. **Separate dev/prod caches**: Use branch restrictions to prevent dev builds in production caches
-3. **Rotate credentials**: Regularly rotate AWS keys and Cachix tokens
-4. **Audit logs**: Monitor `audit_hooks` output for unauthorized access attempts
-5. **File permissions**: Ensure credential files are readable only by the EKA-CI service user
-6. **Environment isolation**: Use systemd's `PrivateTmp`, `ProtectSystem`, etc. for additional security
-
-## Migration from Arbitrary Hooks
-
-If you previously used arbitrary post-build hooks, migrate to the secure cache reference system:
-
-**Before (insecure):**
-```json
-{
-  "jobs": {
-    "my-package": {
-      "file": "default.nix",
-      "post_build_hooks": [{
-        "name": "push-to-s3",
-        "command": ["nix", "copy", "--to", "s3://bucket/path"],
-        "env": {
-          "AWS_ACCESS_KEY_ID": "hardcoded-key",
-          "AWS_SECRET_ACCESS_KEY": "hardcoded-secret"
-        }
-      }]
-    }
-  }
-}
-```
-
-**After (secure):**
-
-Server config:
-```toml
-[[caches]]
-id = "s3-cache"
-cache_type = "nix-copy"
-destination = "s3://bucket/path?region=us-east-1"
-credentials = { env = { vars = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] } }
-```
-
-Repository config:
-```json
-{
-  "jobs": {
-    "my-package": {
-      "file": "default.nix",
-      "caches": ["s3-cache"]
-    }
-  }
-}
-```
-
-## Further Reading
-
-- [Nix Binary Caches](https://nixos.org/manual/nix/stable/package-management/binary-cache-substituter.html)
-- [Cachix Documentation](https://docs.cachix.org/)
-- [Attic Documentation](https://docs.attic.rs/)
-- [AWS S3 Binary Caches](https://nixos.wiki/wiki/Binary_Cache)
+- [Server Configuration](./server-configuration.md) — credential and permission reference
+- [Nix binary caches](https://nixos.org/manual/nix/stable/package-management/binary-cache-substituter.html)
+- [Cachix documentation](https://docs.cachix.org/)
+- [Attic documentation](https://docs.attic.rs/)

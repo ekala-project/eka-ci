@@ -12,6 +12,14 @@ Release channels provide automated continuous delivery of Nix packages to target
 2. **ChannelService** - AsyncService that manages promotion evaluation
 3. **ChannelPromotion table** - SQLite table tracking promotion history and in-flight evaluations
 4. **GitHub Check Runs** - UI indicators showing `release/<channel>` status
+5. **EvalReconciler** - Periodic backstop (every 5 minutes) that re-queues lost
+   channel checkouts and sends `ChannelTask::Reconcile`
+6. **SearchIndexService** (optional) - Regenerates the channel's search database
+   after a promotion or any push to the target branch (see `docs/search-index.md`)
+
+> **Forge support:** promotion is **GitHub-only**. GitLab and Gitea channels
+> are rejected at promotion time ("only GitHub is supported in this release"),
+> and the NixOS module only accepts `forge = "github"`.
 
 ### Promotion Lifecycle
 
@@ -23,6 +31,9 @@ Release channels provide automated continuous delivery of Nix packages to target
    - **Blocked** → Any required job failed → Record block reason, fire failure check run
    - **Waiting** → Jobs still building → Keep Evaluating row, wait for JobsetComplete
 5. **Finalization** → Update ChannelPromotion table, fire GitHub check run
+6. **Reconciliation** → `ChannelTask::Reconcile` re-evaluates the in-flight row
+   and treats the current tracking-branch head as a new `EvaluatePush`
+   (idempotent; see `message_flow.md`)
 
 ### States
 
@@ -44,8 +55,8 @@ For NixOS deployments, configure channels in your system configuration:
 services.eka-ci = {
   enable = true;
   settings = {
-    channels = [
-      {
+    channels = {
+      stable = {
         forge = "github";
         owner = "myorg";
         repo = "myrepo";
@@ -55,20 +66,21 @@ services.eka-ci = {
         required = [ "coreutils" "bash" "gcc" ];
         packages = [ "firefox" "chromium" ];
         dry_run = false;
-      }
-    ];
+      };
+    };
   };
 };
 ```
 
-See [nixos-channels-example.nix](./nixos-channels-example.nix) for a complete example with multiple channels.
+`channels` is an attribute set keyed by an arbitrary identifier (the key is
+not used for the channel ID).
 
 #### Via TOML Configuration File
 
 For non-NixOS deployments, edit `ekaci.toml`:
 
 ```toml
-[[channels]]
+[channels.stable]
 forge = "github"
 owner = "myorg"
 repo = "myrepo"
@@ -84,7 +96,7 @@ dry_run = false
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `forge` | String | Git forge type (`"github"`, `"gitlab"`, or `"gitea"`) |
+| `forge` | String | Must be `"github"` (default). GitLab/Gitea promotion is not supported |
 | `owner` | String | Repository owner/organization |
 | `repo` | String | Repository name |
 | `name` | String | Channel name (used in check run: `release/<name>`) |
@@ -96,17 +108,27 @@ dry_run = false
 
 ### Validation Rules
 
-1. **Uniqueness**: No two channels can share `(owner, repo, target_branch)`
-2. **Job Names**: Must match `.ekaci/config.json` attribute names exactly
-3. **Branch Access**: GitHub App must have write permission to `target_branch`
+1. **Uniqueness**: No two channels can share `(forge, owner, repo, target_branch)`,
+   and `(forge, owner, repo, name)` must be unique
+2. **No self-promotion**: `tracking_branch` must differ from `target_branch`
+3. **No chaining**: a `target_branch` may not be another channel's `tracking_branch`
+4. **Job Names**: Must match `.ekaci/config.json` attribute names exactly
+5. **Branch Access**: GitHub App must have write permission to `target_branch`
+
+The server refuses to start if rules 1-3 are violated.
+
+### Channel IDs
+
+Channels are identified in the database, logs and `[search_index] channels`
+by `<forge>/<owner>/<repo>/<name>`, e.g. `github/myorg/myrepo/stable`.
 
 ## Monitoring
 
 ### CLI Status Query
 
 ```bash
-$ eka-ci channel status stable
-Channel: github:myorg/myrepo:stable
+$ ekaci channel status stable
+Channel: github/myorg/myrepo/stable
 
 In-Flight Evaluation:
   SHA: abc123def456
@@ -146,7 +168,7 @@ ORDER BY started_at DESC;
 ```sql
 SELECT tracking_sha, status, started_at, completed_at, blocked_reason
 FROM ChannelPromotion
-WHERE channel_id = 'github:myorg/myrepo:stable'
+WHERE channel_id = 'github/myorg/myrepo/stable'
 ORDER BY started_at DESC
 LIMIT 20;
 ```
@@ -156,7 +178,7 @@ LIMIT 20;
 ```sql
 SELECT status, COUNT(*) as count
 FROM ChannelPromotion
-WHERE channel_id LIKE 'github:myorg/myrepo:%'
+WHERE channel_id LIKE 'github/myorg/myrepo/%'
 GROUP BY status;
 ```
 
@@ -169,7 +191,7 @@ GROUP BY status;
 **Diagnosis**:
 1. Check job names match exactly:
    ```bash
-   $ eka-ci channel status <channel>
+   $ ekaci channel status <channel>
    ```
 2. Query job states for the SHA:
    ```sql
@@ -182,7 +204,7 @@ GROUP BY status;
    ```
 3. Check ChannelService logs:
    ```bash
-   $ journalctl -u ekaci-server | grep channel_evaluation
+   $ journalctl -u eka-ci | grep channel_evaluation
    ```
 
 **Resolution**:
@@ -273,7 +295,7 @@ If a promoted commit causes issues:
 
 1. Identify the previous good SHA:
    ```bash
-   $ eka-ci channel status <channel>
+   $ ekaci channel status <channel>
    ```
 
 2. Force-push target branch to previous SHA:
@@ -296,18 +318,18 @@ To temporarily disable promotions without removing configuration:
 
 1. Set dry_run=true in `ekaci.toml`:
    ```toml
-   [[channels]]
+   [channels.stable]
    name = "stable"
    dry_run = true
    # ... rest of config
    ```
 
-2. Restart eka-ci-server to reload config
+2. Restart the server (`systemctl restart eka-ci`) to reload config
 
 ### Re-enabling After Pause
 
 1. Set dry_run=false in `ekaci.toml`
-2. Restart eka-ci-server
+2. Restart the server (`systemctl restart eka-ci`)
 3. Manually trigger evaluation of latest SHA if needed
 
 ### Migrating to New Target Branch
@@ -315,7 +337,7 @@ To temporarily disable promotions without removing configuration:
 To change the target branch for a channel:
 
 1. Update `target_branch` in `ekaci.toml`
-2. Restart eka-ci-server
+2. Restart the server (`systemctl restart eka-ci`)
 3. Next promotion will push to new branch
 4. Old target branch remains at last promoted SHA
 
@@ -328,31 +350,13 @@ To change the target branch for a channel:
 - `perform_promotion` - Git push operation
 - `handle_jobset_complete` - Jobset completion routing
 
-### Metrics
+### Metrics and alerts
 
-(Not yet implemented - placeholder for future instrumentation)
-
-- `channel_evaluations_total{status}`
-- `channel_evaluation_duration_seconds`
-- `channel_promotion_lag_seconds`
-
-### Alerts
-
-Recommended Prometheus alerts:
-
-```yaml
-- alert: ChannelStuckEvaluating
-  expr: |
-    max(time() - channel_evaluation_started_at{status="0"}) > 3600
-  annotations:
-    summary: Channel {{ $labels.channel_id }} stuck in Evaluating for >1h
-
-- alert: ChannelPromotionFailureRate
-  expr: |
-    rate(channel_promotions_total{status="1"}[1h]) > 0.5
-  annotations:
-    summary: Channel {{ $labels.channel_id }} blocking >50% of promotions
-```
+There are no channel-specific Prometheus metrics yet. To detect stuck
+channels, query `ChannelPromotion` for `status = 0` rows older than an
+hour, or watch the logs for the "Channel … is stuck" warning emitted by
+`EvalReconciler` when an in-flight commit's evaluation exhausted its
+attempts.
 
 ## Security Considerations
 
@@ -364,12 +368,14 @@ Recommended Prometheus alerts:
 ## Performance
 
 - **Coalescing**: Reduces load by skipping stale SHAs during high-frequency commits
-- **DB Indexes**: `CREATE INDEX idx_channel_promotion_channel_status ON ChannelPromotion(channel_id, status)`
+- **DB Indexes**: `ChannelPromotionByChannel (channel_id, started_at DESC)`,
+  `ChannelPromotionByChannelSha (channel_id, tracking_sha)`, and the unique partial
+  index `ChannelPromotionInFlight (channel_id) WHERE status = 0`
 - **Cleanup**: Consider pruning Skipped rows older than 30 days to prevent table bloat
 
 ## References
 
-- [Architecture Decision: Release Channels](./architecture/channels.md)
+- [Message flow: channel promotion reconciliation](./message_flow.md)
 - [ChannelService Implementation](../server/src/channels/service.rs)
 - [Channel Types](../server/src/channels/types.rs)
-- [Database Schema](../server/schema.sql)
+- [Database Schema](../server/sql/migrations/20260510_release_channels.sql)
