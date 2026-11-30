@@ -413,6 +413,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         config.search_index.clone(),
         search_index_sender.clone(),
         config.mcp.clone(),
+        config.metrics.clone(),
     )
     .await
     .context("failed to start web service")?;

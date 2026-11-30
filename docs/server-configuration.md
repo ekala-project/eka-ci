@@ -135,7 +135,7 @@ Remote builders are read from `/etc/nix/machines` (the standard Nix machines fil
 | `allowed_origins` | `[]` | CORS allow-list of exact `http(s)://host[:port]` origins; `*` is rejected. Empty means same-origin only. |
 
 For production, bind to `127.0.0.1` and let a reverse proxy terminate TLS. Prometheus
-metrics are served at `/v1/metrics` and require an admin login.
+metrics are served at `/v1/metrics`; see [`[metrics]`](#metrics) for scrape access.
 
 ### `[unix]`
 
@@ -146,7 +146,7 @@ metrics are served at `/v1/metrics` and require an admin login.
 ### `[oauth]`
 
 GitHub OAuth login for the web UI. Optional: without it, nobody can log in, so admin-only
-API endpoints (including `/v1/metrics`) are unusable.
+API endpoints are unusable (`/v1/metrics` can still use a [`[metrics]`](#metrics) token).
 
 | Key | Env override | Default | Meaning |
 | --- | --- | --- | --- |
@@ -388,6 +388,17 @@ AI models that skill gates in `.ekaci/config.json` refer to by `id`. Keys stay s
 | `max_tokens` | provider default | Response token limit. |
 | `temperature` | `0.0` | Between 0.0 and 2.0. |
 
+### `[metrics]`
+
+Access to the Prometheus endpoint `/v1/metrics`. An admin web-UI login is always accepted;
+these keys add access for scrapers. See [Monitoring](monitoring.md).
+
+| Key | Env override | Default | Meaning |
+| --- | --- | --- | --- |
+| `token_file` | `EKACI_METRICS_TOKEN` (the token itself) | unset | File holding a static bearer token for scrapers. The env variable wins, then `token_file`, then `token`. |
+| `token` | | unset | Inline token. Prefer `token_file` so it stays out of the config. |
+| `public` | | `false` | Serve metrics without authentication. Only for listeners unreachable from untrusted networks. |
+
 ### `[mcp]`
 
 | Key | Default | Meaning |
@@ -462,6 +473,7 @@ allowed_branches = ["main", "release/*"]
 | `EKACI_ALLOW_INSECURE_WEBHOOKS` | `[security] allow_insecure_webhooks` (`1`/`true`/`yes`/`on`). |
 | `EKACI_ALLOW_PRIVATE_CACHE_HOSTS` | `[security] allow_private_cache_hosts`. |
 | `EKACI_WEB_ALLOWED_ORIGINS` | Comma-separated `[web] allowed_origins`. |
+| `EKACI_METRICS_TOKEN` | Static bearer token for `/v1/metrics` (`[metrics]`). |
 | `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `GITHUB_OAUTH_REDIRECT_URL` | `[oauth]` values. |
 | `JWT_SECRET` | `[oauth] jwt_secret`. |
 | `GITEA_TOKEN` + `GITEA_DOMAIN`, `GITLAB_TOKEN` + `GITLAB_DOMAIN` | Add one Gitea/GitLab instance (experimental). |

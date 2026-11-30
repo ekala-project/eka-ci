@@ -71,6 +71,7 @@ impl WebService {
         search_index_config: Option<crate::config::SearchIndexConfig>,
         search_index_sender: Option<mpsc::Sender<crate::search_index::types::SearchIndexTask>>,
         mcp_config: Option<crate::config::McpConfig>,
+        metrics_auth: crate::config::MetricsAuth,
     ) -> Result<Self> {
         let listener = TcpListener::bind(socket)
             .await
@@ -126,6 +127,7 @@ impl WebService {
                 search_index_config,
                 search_index_sender,
                 mcp_config,
+                metrics_auth,
             },
         })
     }

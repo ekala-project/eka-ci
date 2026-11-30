@@ -272,6 +272,32 @@ let
     };
   };
 
+  metricsType = types.submodule {
+    freeformType = settingsFormat.type;
+    options = {
+      token_file = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/run/credentials/eka-ci.service/metrics-token";
+        description = ''
+          File containing a static bearer token accepted by `/v1/metrics`,
+          for Prometheus scrapers. Use {option}`services.eka-ci.credentials`
+          to load it, or set `EKACI_METRICS_TOKEN` via
+          {option}`services.eka-ci.environmentFile`. Admin web-UI logins
+          are always accepted too.
+        '';
+      };
+      public = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Serve `/v1/metrics` without authentication. Only enable this when
+          the HTTP listener is unreachable from untrusted networks.
+        '';
+      };
+    };
+  };
+
   oauthType = types.submodule {
     freeformType = settingsFormat.type;
     options = {
@@ -613,6 +639,11 @@ let
         type = securityType;
         default = { };
         description = "Security-related settings.";
+      };
+      metrics = mkOption {
+        type = metricsType;
+        default = { };
+        description = "Who may scrape the Prometheus endpoint `/v1/metrics`.";
       };
       eval = mkOption {
         type = evalType;

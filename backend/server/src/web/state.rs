@@ -70,6 +70,8 @@ pub(super) struct AppState {
         Option<mpsc::Sender<crate::search_index::types::SearchIndexTask>>,
     /// MCP server configuration. `None` when the feature is disabled.
     pub(super) mcp_config: Option<crate::config::McpConfig>,
+    /// Static-token / public access policy for `/v1/metrics`.
+    pub(super) metrics_auth: crate::config::MetricsAuth,
 }
 
 // Implement FromRef so extractors can access JwtService from AppState
