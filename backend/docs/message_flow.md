@@ -32,6 +32,7 @@ EKA-CI uses an **actor-based message passing architecture** where services commu
 | **SearchIndexService** | `backend/server/src/search_index/` | Search DB generation (optional) | SearchIndexTask | Upload to S3/local path |
 | **WebSocketService** | `backend/server/src/services/websocket.rs` | Live events for `/v1/ws/builds` | broadcast `ServerEvent` | WebSocket clients |
 | **UnixService** | `backend/server/src/client.rs` | `ekaci` CLI socket | CLI requests | GitTask, RepoTask, EvalTask, IngressTask |
+| **gRPC server** (experimental, opt-in `[grpc]`) | `backend/server/src/grpc/` | Builder self-registration (`Join`, `OpenTunnel`) | gRPC calls from builders | `BuilderRegistry` entries only; no messages to other services |
 
 > **Note:** GitLab and Gitea services (`GitLabTask`, `GiteaTask`) follow the same pattern as GitHubService but are **experimental**: webhooks are accepted and MR/PR rows stored, but builds, statuses and change summaries do not work end to end yet.
 

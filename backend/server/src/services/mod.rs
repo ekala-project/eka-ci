@@ -427,6 +427,9 @@ pub async fn start_services(config: Config) -> Result<()> {
                 .to_string())
     );
 
+    // Bind before spawning services so a bad [grpc] listen aborts cleanly.
+    let grpc_handle = crate::grpc::start(config.grpc.as_ref(), &cancellation_token).await?;
+
     // Note: AsyncService::run() already spawns internally, so we don't wrap in tokio::spawn
     let token = &cancellation_token;
     let mut handles = shutdown::ServiceHandles::default();
@@ -459,6 +462,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         "SearchIndexService",
         search_index_service.map(|s| s.run(token.clone())),
     );
+    handles.push_opt("GrpcServer", grpc_handle);
 
     let mut sigterm = signal(SignalKind::terminate()).context("failed to get sigterm handle")?;
     let mut sigint = signal(SignalKind::interrupt()).context("failed to get sigint handle")?;

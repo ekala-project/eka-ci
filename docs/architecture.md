@@ -41,7 +41,7 @@ The Rust workspace is in `backend/` (see `AGENTS.md` for the full tree):
 | `search_index` | Search database generators (packages, files, SQLite) |
 | `git` | Git operations |
 | `client` (`ekaci`) | CLI talking to the server over a Unix socket |
-| `builder_proto` | gRPC builder protocol codegen (experimental, not served) |
+| `builder_proto` | gRPC builder protocol codegen (experimental, registration only) |
 | `shared` | Types shared across crates |
 
 ## Services
@@ -281,7 +281,9 @@ server listens on port 3030 by default. `require_approval` defaults to
 - the static web UI for everything else.
 
 The gRPC builder protocol (`builder_proto`, `server/src/grpc/`) is
-**experimental**: the code exists, but no gRPC server is started.
+**experimental**: when `[grpc]` is configured the server serves builder
+registration (`Join`, `OpenTunnel`), but build dispatch over gRPC is not
+implemented yet, so builds still go through `nix-build`.
 
 ## Crash recovery
 

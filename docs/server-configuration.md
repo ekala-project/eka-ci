@@ -410,6 +410,32 @@ these keys add access for scrapers. See [Monitoring](monitoring.md).
 The MCP endpoint has no authentication and exposes build logs and PR state. Do not expose it
 on a public address.
 
+### `[grpc]` (experimental)
+
+Serves the gRPC builder protocol (`backend/proto/ekaci/v1/builder.proto`) so remote
+builder agents can register themselves. Absent by default: no gRPC server is started.
+
+```toml
+[grpc]
+listen = "0.0.0.0:50051"
+token_file = "/run/credentials/eka-ci.service/grpc-token"
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `listen` | (required) | Socket address to listen on. |
+| `token_file` | none | File with the shared token builders send on `Join` as `authorization: Bearer <token>`. `EKACI_GRPC_TOKEN` overrides it. Required unless `listen` is a loopback address. |
+| `enabled` | `true` | Set `false` to keep the section but not serve it. |
+
+**Registration only.** A builder calls `Join` (authenticated with the token) and gets a
+session token, then calls `OpenTunnel` with `x-ekaci-session: <session token>` metadata
+and keeps the stream open; it stays registered until the stream closes. Sessions that
+never open a tunnel expire after 5 minutes. EkaCI does not yet send `BuildTask`s over
+the tunnel, `BuildReport`s are logged and ignored, and `StreamLog` returns
+`UNIMPLEMENTED`. All builds still go through `nix-build` and the Nix remote builders.
+The server uses plain HTTP/2 (no TLS); put it behind a TLS-terminating proxy or a private
+network if builders connect over untrusted links.
+
 ## Credentials
 
 Every `credentials` key (GitHub Apps, caches, search index, models) takes one credential

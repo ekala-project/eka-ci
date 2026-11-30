@@ -136,6 +136,13 @@
   `"secret"`) naming the KV v2 secrets engine mount to read from.
   Previously the mount was hard-coded to `secret`, so secrets on any other
   KV mount could not be used. `secret_path` is the path inside that mount
+- New experimental `[grpc]` section (`services.eka-ci.settings.grpc`) serves
+  the gRPC builder protocol on `listen`. Off unless configured. Builders can
+  `Join` (with a shared token from `token_file` / `EKACI_GRPC_TOKEN`, required
+  for non-loopback addresses) and hold an `OpenTunnel` stream to stay
+  registered. Registration only: builds are not dispatched over gRPC yet and
+  still go through `nix-build`. `Join` now records the builder's capabilities
+  and `OpenTunnel` requires the session token it returned
 
 ### Scheduler
 

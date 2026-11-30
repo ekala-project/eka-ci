@@ -35,7 +35,7 @@ Rows marked *experimental* exist in the code but do not work end to end yet.
 | **Build metrics**                | Prometheus (queue depth, phase timing, cache hit rate) | Prometheus | N/A |
 | **MCP endpoint for AI agents**   | `/v1/mcp` with 6 diagnostic tools | N/A | N/A |
 | **Closure size tracking**        | Output + closure size with historical baseline | N/A | N/A |
-| **gRPC builder protocol**        | *Experimental* (not started by the server yet) | N/A | N/A |
+| **gRPC builder protocol**        | *Experimental*: opt-in registration only, no dispatch | N/A | N/A |
 
 ## Features
 
@@ -88,7 +88,7 @@ Rows marked *experimental* exist in the code but do not work end to end yet.
 - SSH-based (read from `/etc/nix/machines`) with per-builder concurrency limits and platform partitioning
 - Circuit-breaker: auto-disables builders after 3 connection failures in 120s, recovers via exponential-backoff probes (30s -- 10min)
 - Nix daemon wire protocol (harmonia) for fast store queries with connection pooling
-- gRPC builder protocol for dynamic self-registration (*experimental*: the code exists, but the server does not start it yet)
+- gRPC builder protocol for dynamic self-registration (*experimental*, opt-in via `[grpc]`; builds are not dispatched over it yet)
 
 ### Observability
 

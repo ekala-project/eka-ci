@@ -113,11 +113,13 @@ The `SchedulerService` holds an `Arc<dyn NixStore>` (DaemonNixStore).
 `dry_run_realise` stays as a subprocess — no daemon equivalent exists.
 
 **gRPC builder protocol** (`builder_proto/`, `server/src/grpc/`):
-Proto-defined builder self-registration and build dispatch. Builders
-connect via `Join` + `OpenTunnel` (bidirectional stream). The
-`BuilderGrpcService` tracks connected builders in a registry.
-Experimental: the service is not served yet; no gRPC server is started
-in `start_services`, so builds still go through `nix-build`.
+Proto-defined builder self-registration. Builders `Join` (shared bearer
+token) and hold an `OpenTunnel` stream (`x-ekaci-session` metadata);
+`BuilderRegistry` (`grpc/registry.rs`) tracks them until the stream
+closes. Experimental and opt-in via `[grpc] listen = ...`; served by
+`grpc::serve` from `start_services`. Registration only: no `BuildTask`
+is ever sent, `BuildReport`s are ignored, `StreamLog` is unimplemented,
+so builds still go through `nix-build`.
 
 **MCP server** (`server/src/mcp/`):
 Streamable HTTP MCP endpoint at `/v1/mcp` for AI agent diagnostics.

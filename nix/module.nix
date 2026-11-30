@@ -534,6 +534,38 @@ let
     };
   };
 
+  grpcType = types.submodule {
+    freeformType = settingsFormat.type;
+    options = {
+      enabled = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Whether the gRPC endpoint is served. Defaults to `true` when the
+          `[grpc]` section is present.
+        '';
+      };
+      listen = mkOption {
+        type = types.str;
+        example = "127.0.0.1:50051";
+        description = "Socket address the gRPC endpoint listens on.";
+      };
+      token_file = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/run/credentials/eka-ci.service/grpc-token";
+        description = ''
+          File containing the shared token builders must present on `Join`
+          (`authorization: Bearer <token>`). Required unless
+          {option}`listen` is a loopback address. Use
+          {option}`services.eka-ci.credentials` to load it, or set
+          `EKACI_GRPC_TOKEN` via {option}`services.eka-ci.environmentFile`
+          instead.
+        '';
+      };
+    };
+  };
+
   channelType = types.submodule {
     freeformType = settingsFormat.type;
     options = {
@@ -779,6 +811,25 @@ let
 
           See <https://github.com/ekala-project/eka-ci/blob/master/backend/docs/channels.md>
           for detailed configuration and operational guidance.
+        '';
+      };
+      grpc = mkOption {
+        type = types.nullOr grpcType;
+        default = null;
+        example = lib.literalExpression ''
+          {
+            listen = "0.0.0.0:50051";
+            token_file = "/run/credentials/eka-ci.service/grpc-token";
+          }
+        '';
+        description = ''
+          Experimental gRPC builder-registration endpoint. Builders can
+          `Join` and hold an `OpenTunnel` stream open, but no builds are
+          dispatched over gRPC yet: builds still run through `nix-build` and
+          the Nix remote builders (`nix.buildMachines`). The port is not opened in the
+          firewall automatically.
+
+          Set to `null` (the default) to not start a gRPC server.
         '';
       };
       search_index = mkOption {

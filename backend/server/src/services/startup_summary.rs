@@ -11,6 +11,7 @@ pub(crate) struct StartupSummary {
     caches: Vec<String>,
     mcp_enabled: bool,
     search_index_enabled: bool,
+    grpc_listen: Option<std::net::SocketAddr>,
     graph_lru_capacity: usize,
 }
 
@@ -35,6 +36,7 @@ impl StartupSummary {
             caches: config.caches.keys().cloned().collect(),
             mcp_enabled: config.mcp.as_ref().is_some_and(|m| m.enabled),
             search_index_enabled: config.search_index.is_some(),
+            grpc_listen: config.grpc.as_ref().map(|g| g.listen),
             graph_lru_capacity: config.graph_lru_capacity,
         }
     }
@@ -77,6 +79,9 @@ impl StartupSummary {
 
         if self.mcp_enabled {
             info!("  MCP endpoint: enabled at /v1/mcp");
+        }
+        if let Some(addr) = self.grpc_listen {
+            info!("  gRPC builder registration: {addr} (experimental, no dispatch)");
         }
         if self.search_index_enabled {
             info!("  Search index generation: enabled");

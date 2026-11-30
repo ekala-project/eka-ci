@@ -15,6 +15,7 @@ use crate::secret::Redacted;
 mod admins;
 mod checks;
 mod eval;
+mod grpc;
 mod metrics;
 mod models;
 mod remote_builder;
@@ -24,6 +25,7 @@ mod vault_tests;
 pub use admins::AdminUserConfig;
 pub use checks::ChecksConfig;
 pub use eval::EvalConfig;
+pub use grpc::{GrpcConfig, GrpcFileConfig};
 pub use metrics::MetricsAuth;
 pub use models::{ModelConfig, ModelProvider, ModelsRegistry};
 pub use remote_builder::RemoteBuilder;
@@ -119,6 +121,8 @@ struct ConfigFile {
     mcp: Option<McpConfig>,
     /// Access control for `/v1/metrics`.
     metrics: Option<metrics::MetricsFileConfig>,
+    /// Experimental gRPC builder-registration endpoint (off when absent).
+    grpc: Option<GrpcFileConfig>,
     security: Option<SecurityConfig>,
     eval: Option<EvalConfig>,
     sandbox: Option<SandboxConfig>,
@@ -1289,6 +1293,8 @@ pub struct Config {
     pub mcp: Option<McpConfig>,
     /// Who may scrape `/v1/metrics` besides admin web-UI users.
     pub metrics: MetricsAuth,
+    /// gRPC builder-registration endpoint. `None` when disabled.
+    pub grpc: Option<GrpcConfig>,
     /// Security settings for hook execution
     pub security: SecurityConfig,
     pub eval: EvalConfig,
@@ -1667,6 +1673,7 @@ impl Config {
                 file.metrics,
                 std::env::var(metrics::METRICS_TOKEN_ENV).ok(),
             )?,
+            grpc: GrpcConfig::validate(file.grpc)?,
             security,
             eval: EvalConfig::validate(file.eval)?,
             sandbox: SandboxConfig::validate(file.sandbox)?,
@@ -1779,6 +1786,7 @@ mod redaction_tests {
             search_index: None,
             mcp: None,
             metrics: MetricsAuth::default(),
+            grpc: None,
             security: SecurityConfig {
                 max_hook_timeout_seconds: 300,
                 audit_hooks: true,
@@ -1889,6 +1897,7 @@ mod redaction_tests {
             search_index: None,
             mcp: None,
             metrics: MetricsAuth::default(),
+            grpc: None,
             security: SecurityConfig {
                 max_hook_timeout_seconds: 300,
                 audit_hooks: true,
