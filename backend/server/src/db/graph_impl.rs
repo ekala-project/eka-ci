@@ -139,6 +139,19 @@ impl GraphDatabase for DbService {
             .collect();
         converted
     }
+
+    async fn get_failed_dependencies(
+        &self,
+        drv: &shared::types::DrvId,
+    ) -> anyhow::Result<Vec<shared::types::DrvId>> {
+        let local_id = drv.to_string().parse()?;
+        let local_failed = self.get_failed_dependencies(&local_id).await?;
+        let converted: Result<Vec<_>, _> = local_failed
+            .into_iter()
+            .map(|id| id.to_string().parse().map_err(anyhow::Error::from))
+            .collect();
+        converted
+    }
 }
 
 // Helper functions to convert between build state types

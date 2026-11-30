@@ -33,6 +33,10 @@ pub trait GraphDatabase: Send + Sync {
 
     /// Clear transitive failures for a derivation, returns unblocked drvs
     async fn clear_transitive_failures(&self, drv: &DrvId) -> anyhow::Result<Vec<DrvId>>;
+
+    /// Get the failed drvs recorded as blocking a derivation
+    /// (`TransitiveFailure` rows where it is the referrer)
+    async fn get_failed_dependencies(&self, drv: &DrvId) -> anyhow::Result<Vec<DrvId>>;
 }
 
 /// Metrics collection interface

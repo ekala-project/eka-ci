@@ -1,9 +1,16 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
-use std::time::Instant;
 
 use lru::LruCache;
 use shared::types::{Drv, DrvBuildResult, DrvBuildState, DrvId};
+
+mod failure;
+#[cfg(test)]
+mod failure_tests;
+#[cfg(test)]
+pub(crate) mod test_util;
+#[cfg(test)]
+mod tests;
 
 /// A node in the build graph representing a single derivation
 #[derive(Debug, Clone)]
@@ -46,36 +53,37 @@ pub struct BuildGraph {
     /// All nodes in the graph, indexed by drv_id with LRU eviction policy
     pub(crate) nodes: LruCache<DrvId, GraphNode>,
 
-    /// Index of drvs by their build state for fast queries
+    /// Index of drvs by their build state for fast queries.
+    ///
+    /// Only holds drvs that are currently in `nodes`: entries are removed
+    /// when a node is evicted or replaced (see [`Self::forget_node`]).
+    /// Permanently failed drvs are found through the
+    /// `Completed(Failure)` bucket, so there is no separate failed set.
     by_state: HashMap<DrvBuildState, HashSet<DrvId>>,
 
-    /// Drvs that have permanently failed, with insertion timestamp for TTL eviction.
-    failed_drvs: HashMap<DrvId, Instant>,
-
-    /// Map from failed drv to all drvs transitively blocked by it
+    /// Map from failed drv to the in-memory drvs it transitively blocks.
+    ///
+    /// Values only ever contain drvs that are present in `nodes` (an
+    /// evicted blocked drv is removed from every set it appears in, and
+    /// empty sets are dropped), so the map is bounded by the graph's LRU
+    /// capacity. A key may outlive the eviction of the failed drv itself
+    /// so that a later `clear_failure` still unblocks its in-memory
+    /// dependents. The `TransitiveFailure` DB table remains the source of
+    /// truth; reloaded nodes recover their blockers from it.
     transitive_failure_map: HashMap<DrvId, HashSet<DrvId>>,
-
-    /// TTL for failure tracking entries. Entries older than this are evicted
-    /// during periodic pruning to prevent unbounded growth.
-    failure_ttl: std::time::Duration,
 
     /// Set of pinned nodes that should never be evicted (non-terminal states)
     pinned: HashSet<DrvId>,
 }
 
 impl BuildGraph {
-    /// Default TTL for failure tracking entries (24 hours).
-    const DEFAULT_FAILURE_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
-
     /// Create a new empty build graph with LRU cache
     pub fn new(capacity: usize) -> Self {
         Self {
             nodes: LruCache::new(NonZeroUsize::new(capacity).unwrap()),
             by_state: HashMap::new(),
-            failed_drvs: HashMap::new(),
             transitive_failure_map: HashMap::new(),
             pinned: HashSet::new(),
-            failure_ttl: Self::DEFAULT_FAILURE_TTL,
         }
     }
 
@@ -87,33 +95,76 @@ impl BuildGraph {
         )
     }
 
+    /// Add a drv to the state and pinned indexes for `state`.
+    fn index_state(&mut self, drv_id: &DrvId, state: &DrvBuildState) {
+        self.by_state
+            .entry(state.clone())
+            .or_default()
+            .insert(drv_id.clone());
+
+        // Pin non-terminal states, unpin terminal ones
+        if Self::is_terminal_state(state) {
+            self.pinned.remove(drv_id);
+        } else {
+            self.pinned.insert(drv_id.clone());
+        }
+    }
+
+    /// Remove a drv from the state index bucket for `state`, dropping the
+    /// bucket once it is empty.
+    fn unindex_state(&mut self, drv_id: &DrvId, state: &DrvBuildState) {
+        if let Some(set) = self.by_state.get_mut(state) {
+            set.remove(drv_id);
+            if set.is_empty() {
+                self.by_state.remove(state);
+            }
+        }
+    }
+
+    /// Move an in-memory node to `new_state`, keeping all indexes in sync.
+    /// Returns the previous state, or `None` if the node is not in memory.
+    pub(crate) fn set_state(
+        &mut self,
+        drv_id: &DrvId,
+        new_state: DrvBuildState,
+    ) -> Option<DrvBuildState> {
+        let node = self.nodes.peek_mut(drv_id)?;
+        let old_state = std::mem::replace(&mut node.build_state, new_state.clone());
+        self.unindex_state(drv_id, &old_state);
+        self.index_state(drv_id, &new_state);
+        Some(old_state)
+    }
+
+    /// Drop every secondary index entry for a node that is leaving the
+    /// LRU cache (evicted or about to be replaced).
+    fn forget_node(&mut self, drv_id: &DrvId, node: &GraphNode) {
+        self.unindex_state(drv_id, &node.build_state);
+        self.pinned.remove(drv_id);
+        self.forget_blocked(drv_id, &node.blocking_failures);
+    }
+
     /// Insert a new node into the graph
     /// Returns the evicted node (if any) for metrics tracking
     pub fn insert_node(&mut self, drv: Drv) -> Option<(DrvId, GraphNode)> {
         let drv_id = drv.drv_path.clone();
         let state = drv.build_state.clone();
 
-        // Create node
-        let node = GraphNode::from_drv(drv);
-
-        // Update state index
-        self.by_state
-            .entry(state.clone())
-            .or_default()
-            .insert(drv_id.clone());
-
-        // Track if failed (with timestamp for TTL eviction)
-        if state == DrvBuildState::Completed(DrvBuildResult::Failure) {
-            self.failed_drvs.insert(drv_id.clone(), Instant::now());
+        // Re-inserting an existing drv replaces its node: drop the old
+        // node's index entries first so nothing stale is left behind.
+        if let Some(old) = self.nodes.peek(&drv_id).cloned() {
+            self.forget_node(&drv_id, &old);
         }
 
-        // Pin non-terminal states to prevent eviction
-        if !Self::is_terminal_state(&state) {
-            self.pinned.insert(drv_id.clone());
-        }
+        self.index_state(&drv_id, &state);
 
         // Insert into LRU cache (push returns the evicted entry if any)
-        self.nodes.push(drv_id, node)
+        let evicted = self.nodes.push(drv_id.clone(), GraphNode::from_drv(drv));
+        if let Some((evicted_id, evicted_node)) = &evicted {
+            if *evicted_id != drv_id {
+                self.forget_node(evicted_id, evicted_node);
+            }
+        }
+        evicted
     }
 
     /// Add a dependency edge: referrer depends on reference
@@ -154,39 +205,7 @@ impl BuildGraph {
 
     /// Update the build state of a drv
     pub fn update_state(&mut self, drv_id: &DrvId, new_state: DrvBuildState) {
-        let Some(node) = self.nodes.peek_mut(drv_id) else {
-            return;
-        };
-
-        let old_state = std::mem::replace(&mut node.build_state, new_state.clone());
-
-        // Update state index
-        if let Some(old_set) = self.by_state.get_mut(&old_state) {
-            old_set.remove(drv_id);
-        }
-
-        self.by_state
-            .entry(new_state.clone())
-            .or_default()
-            .insert(drv_id.clone());
-
-        // Update failed tracking
-        match new_state {
-            DrvBuildState::Completed(DrvBuildResult::Failure) => {
-                self.failed_drvs.insert(drv_id.clone(), Instant::now());
-            },
-            DrvBuildState::Completed(DrvBuildResult::Success) => {
-                self.failed_drvs.remove(drv_id);
-            },
-            _ => {},
-        }
-
-        // Update pinned set: pin non-terminal, unpin terminal
-        if Self::is_terminal_state(&new_state) {
-            self.pinned.remove(drv_id);
-        } else {
-            self.pinned.insert(drv_id.clone());
-        }
+        self.set_state(drv_id, new_state);
     }
 
     /// Get the direct dependencies of a drv
@@ -323,86 +342,6 @@ impl BuildGraph {
         out
     }
 
-    /// Propagate failure from a drv to all its transitive dependents
-    /// Returns the list of drvs that were marked as TransitiveFailure
-    pub fn propagate_failure(&mut self, failed_drv: &DrvId) -> Vec<DrvId> {
-        let blocked = self.get_all_transitive_dependents(failed_drv);
-
-        for blocked_id in &blocked {
-            // Update state to TransitiveFailure
-            if let Some(node) = self.nodes.peek_mut(blocked_id) {
-                let old_state =
-                    std::mem::replace(&mut node.build_state, DrvBuildState::TransitiveFailure);
-
-                // Update state index
-                if let Some(old_set) = self.by_state.get_mut(&old_state) {
-                    old_set.remove(blocked_id);
-                }
-
-                // Add blocking failure
-                node.blocking_failures.insert(failed_drv.clone());
-            }
-
-            // Add to TransitiveFailure state index
-            self.by_state
-                .entry(DrvBuildState::TransitiveFailure)
-                .or_default()
-                .insert(blocked_id.clone());
-        }
-
-        // Record the transitive failure mapping
-        self.transitive_failure_map
-            .insert(failed_drv.clone(), blocked.iter().cloned().collect());
-
-        blocked
-    }
-
-    /// Clear failure status from a drv that now succeeds
-    /// Returns the list of drvs that were unblocked
-    pub fn clear_failure(&mut self, formerly_failed: &DrvId) -> Vec<DrvId> {
-        let Some(blocked_set) = self.transitive_failure_map.remove(formerly_failed) else {
-            return Vec::new();
-        };
-
-        let mut unblocked = Vec::new();
-
-        for blocked_id in blocked_set {
-            let Some(node) = self.nodes.peek_mut(&blocked_id) else {
-                continue;
-            };
-
-            // Remove this failure from the blocking set
-            node.blocking_failures.remove(formerly_failed);
-
-            // If no other failures block it, mark as queued
-            if node.blocking_failures.is_empty() {
-                let old_state = std::mem::replace(&mut node.build_state, DrvBuildState::Queued);
-
-                // Update state indexes
-                if let Some(old_set) = self.by_state.get_mut(&old_state) {
-                    old_set.remove(&blocked_id);
-                }
-
-                self.by_state
-                    .entry(DrvBuildState::Queued)
-                    .or_default()
-                    .insert(blocked_id.clone());
-
-                unblocked.push(blocked_id);
-            }
-        }
-
-        unblocked
-    }
-
-    /// Get the failed dependencies blocking a drv
-    pub fn get_failed_dependencies(&self, drv_id: &DrvId) -> Vec<DrvId> {
-        self.nodes
-            .peek(drv_id)
-            .map(|node| node.blocking_failures.iter().cloned().collect())
-            .unwrap_or_default()
-    }
-
     /// Get count of nodes in the graph
     pub fn node_count(&self) -> usize {
         self.nodes.len()
@@ -439,35 +378,11 @@ impl BuildGraph {
             total += set.len() * 80;
         }
 
-        // failed_drvs set
-        total += self.failed_drvs.len() * 80;
-
         // transitive_failure_map
-        for blocked_set in self.transitive_failure_map.values() {
-            total += 80; // Key
-            total += blocked_set.len() * 80; // Value set
-        }
+        total += self.tracked_failure_count() * 80; // Keys
+        total += self.failure_tracking_len() * 80; // Value sets
 
         total
-    }
-
-    /// Evict failure tracking entries older than `failure_ttl`.
-    /// Returns the number of evicted entries.
-    pub fn evict_stale_failures(&mut self) -> usize {
-        let cutoff = Instant::now() - self.failure_ttl;
-        let stale: Vec<DrvId> = self
-            .failed_drvs
-            .iter()
-            .filter(|(_, ts)| **ts < cutoff)
-            .map(|(id, _)| id.clone())
-            .collect();
-
-        let count = stale.len();
-        for id in &stale {
-            self.failed_drvs.remove(id);
-            self.transitive_failure_map.remove(id);
-        }
-        count
     }
 
     /// Initialize the graph from database on startup
@@ -507,7 +422,8 @@ impl BuildGraph {
         }
 
         // Recompute transitive failures from permanent failures
-        let failed_drvs: Vec<DrvId> = graph.failed_drvs.keys().cloned().collect();
+        let failed_drvs =
+            graph.get_drvs_by_state(&DrvBuildState::Completed(DrvBuildResult::Failure));
         for failed_drv in failed_drvs {
             graph.propagate_failure(&failed_drv);
         }
@@ -519,327 +435,5 @@ impl BuildGraph {
 impl Default for BuildGraph {
     fn default() -> Self {
         Self::new(100_000)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn make_test_drv(hash: &str, state: DrvBuildState) -> Drv {
-        use std::str::FromStr;
-
-        // Pad the test-provided short tag out to a valid 32-char nix
-        // base32 hash. The test code only needs distinct hashes, not
-        // cryptographic validity, so we left-extend with `0` (which is
-        // part of the nix base32 alphabet) and map any characters that
-        // fall outside nix's custom alphabet (`e`, `o`, `t`, `u`) to the
-        // nearest alphabet byte so that call sites can keep using
-        // readable tags like `"old"`, `"new"`, `"success"`.
-        const HASH_LEN: usize = 32;
-        assert!(hash.len() <= HASH_LEN, "test hash tag too long");
-        let sanitized: String = hash
-            .chars()
-            .map(|c| match c {
-                'e' => 'f',
-                'o' => 'p',
-                't' => 's',
-                'u' => 'v',
-                other => other,
-            })
-            .collect();
-        let padded_hash: String = std::iter::repeat_n('0', HASH_LEN - sanitized.len())
-            .chain(sanitized.chars())
-            .collect();
-        let drv_path = format!("{}-test.drv", padded_hash);
-        Drv {
-            drv_path: DrvId::from_str(&drv_path).unwrap(),
-            system: "x86_64-linux".to_string(),
-            prefer_local_build: false,
-            required_system_features: None,
-            is_fod: false,
-            build_state: state,
-            output_size: None,
-            closure_size: None,
-            pname: None,
-            version: None,
-            license_json: None,
-            maintainers_json: None,
-            meta_position: None,
-            broken: None,
-            insecure: None,
-        }
-    }
-
-    #[test]
-    fn test_insert_and_get_node() {
-        let mut graph = BuildGraph::new(1000);
-        let drv = make_test_drv("abc123", DrvBuildState::Queued);
-        let drv_id = drv.drv_path.clone();
-
-        graph.insert_node(drv);
-
-        assert!(graph.get_node(&drv_id).is_some());
-        assert_eq!(graph.node_count(), 1);
-    }
-
-    #[test]
-    fn test_add_edge() {
-        let mut graph = BuildGraph::new(1000);
-
-        let drv_a = make_test_drv("aaa", DrvBuildState::Queued);
-        let drv_b = make_test_drv("bbb", DrvBuildState::Completed(DrvBuildResult::Success));
-
-        let id_a = drv_a.drv_path.clone();
-        let id_b = drv_b.drv_path.clone();
-
-        graph.insert_node(drv_a);
-        graph.insert_node(drv_b);
-
-        // A depends on B
-        graph.add_edge(id_a.clone(), id_b.clone());
-
-        let deps = graph.get_dependencies(&id_a);
-        assert_eq!(deps.len(), 1);
-        assert!(deps.contains(&id_b));
-
-        let dependents = graph.get_dependents(&id_b);
-        assert_eq!(dependents.len(), 1);
-        assert!(dependents.contains(&id_a));
-    }
-
-    #[test]
-    fn test_is_buildable() {
-        let mut graph = BuildGraph::new(1000);
-
-        let drv_a = make_test_drv("aaa", DrvBuildState::Queued);
-        let drv_b = make_test_drv("bbb", DrvBuildState::Completed(DrvBuildResult::Success));
-        let drv_c = make_test_drv("ccc", DrvBuildState::Queued);
-
-        let id_a = drv_a.drv_path.clone();
-        let id_b = drv_b.drv_path.clone();
-        let id_c = drv_c.drv_path.clone();
-
-        graph.insert_node(drv_a);
-        graph.insert_node(drv_b);
-        graph.insert_node(drv_c);
-
-        // A depends on B (success) and C (queued)
-        graph.add_edge(id_a.clone(), id_b.clone());
-        graph.add_edge(id_a.clone(), id_c.clone());
-
-        // A is not buildable because C is not complete
-        assert!(!graph.is_buildable(&id_a));
-
-        // Update C to success
-        graph.update_state(&id_c, DrvBuildState::Completed(DrvBuildResult::Success));
-
-        // Now A is buildable
-        assert!(graph.is_buildable(&id_a));
-    }
-
-    #[test]
-    fn test_propagate_failure() {
-        let mut graph = BuildGraph::new(1000);
-
-        // Create a chain: A -> B -> C (A depends on B, B depends on C)
-        let drv_a = make_test_drv("aaa", DrvBuildState::Queued);
-        let drv_b = make_test_drv("bbb", DrvBuildState::Queued);
-        let drv_c = make_test_drv("ccc", DrvBuildState::Queued);
-
-        let id_a = drv_a.drv_path.clone();
-        let id_b = drv_b.drv_path.clone();
-        let id_c = drv_c.drv_path.clone();
-
-        graph.insert_node(drv_a);
-        graph.insert_node(drv_b);
-        graph.insert_node(drv_c);
-
-        graph.add_edge(id_a.clone(), id_b.clone());
-        graph.add_edge(id_b.clone(), id_c.clone());
-
-        // C fails
-        graph.update_state(&id_c, DrvBuildState::Completed(DrvBuildResult::Failure));
-        let blocked = graph.propagate_failure(&id_c);
-
-        // Both A and B should be blocked
-        assert_eq!(blocked.len(), 2);
-        assert!(blocked.contains(&id_a));
-        assert!(blocked.contains(&id_b));
-
-        // Check states
-        assert_eq!(
-            graph.get_node(&id_a).unwrap().build_state,
-            DrvBuildState::TransitiveFailure
-        );
-        assert_eq!(
-            graph.get_node(&id_b).unwrap().build_state,
-            DrvBuildState::TransitiveFailure
-        );
-    }
-
-    #[test]
-    fn test_reverse_reachable_from_set_single_seed() {
-        let mut graph = BuildGraph::new(1000);
-
-        // A -> B -> C  (A depends on B, B depends on C)
-        let drv_a = make_test_drv("aaa", DrvBuildState::Queued);
-        let drv_b = make_test_drv("bbb", DrvBuildState::Queued);
-        let drv_c = make_test_drv("ccc", DrvBuildState::Queued);
-        let id_a = drv_a.drv_path.clone();
-        let id_b = drv_b.drv_path.clone();
-        let id_c = drv_c.drv_path.clone();
-        graph.insert_node(drv_a);
-        graph.insert_node(drv_b);
-        graph.insert_node(drv_c);
-        graph.add_edge(id_a.clone(), id_b.clone());
-        graph.add_edge(id_b.clone(), id_c.clone());
-
-        // From C we should reach C, B, A
-        let reachable = graph.reverse_reachable_from_set(std::slice::from_ref(&id_c));
-        assert_eq!(reachable.len(), 3);
-        assert!(reachable.contains(&id_a));
-        assert!(reachable.contains(&id_b));
-        assert!(reachable.contains(&id_c));
-    }
-
-    #[test]
-    fn test_reverse_reachable_from_set_shared_descendants() {
-        // Diamond:
-        //       A
-        //      / \
-        //     B   C
-        //      \ /
-        //       D     (A depends on B and C; B and C depend on D)
-        let mut graph = BuildGraph::new(1000);
-        let drv_a = make_test_drv("aaa", DrvBuildState::Queued);
-        let drv_b = make_test_drv("bbb", DrvBuildState::Queued);
-        let drv_c = make_test_drv("ccc", DrvBuildState::Queued);
-        let drv_d = make_test_drv("ddd", DrvBuildState::Queued);
-        let id_a = drv_a.drv_path.clone();
-        let id_b = drv_b.drv_path.clone();
-        let id_c = drv_c.drv_path.clone();
-        let id_d = drv_d.drv_path.clone();
-        graph.insert_node(drv_a);
-        graph.insert_node(drv_b);
-        graph.insert_node(drv_c);
-        graph.insert_node(drv_d);
-        graph.add_edge(id_a.clone(), id_b.clone());
-        graph.add_edge(id_a.clone(), id_c.clone());
-        graph.add_edge(id_b.clone(), id_d.clone());
-        graph.add_edge(id_c.clone(), id_d.clone());
-
-        // Seeds = {B, C}. Union covers B, C, A (shared dependent).
-        let reachable = graph.reverse_reachable_from_set(&[id_b.clone(), id_c.clone()]);
-        assert_eq!(reachable.len(), 3);
-        assert!(reachable.contains(&id_a));
-        assert!(reachable.contains(&id_b));
-        assert!(reachable.contains(&id_c));
-        assert!(!reachable.contains(&id_d));
-    }
-
-    #[test]
-    fn test_reverse_reachable_from_set_missing_seed() {
-        use std::str::FromStr;
-
-        let mut graph = BuildGraph::new(1000);
-        let drv_a = make_test_drv("aaa", DrvBuildState::Queued);
-        let id_a = drv_a.drv_path.clone();
-        graph.insert_node(drv_a);
-
-        let phantom =
-            DrvId::from_str("/nix/store/00000000000000000000000000000099-phantom.drv").unwrap();
-
-        // Mix of valid + invalid seed: only the valid one should contribute.
-        let reachable = graph.reverse_reachable_from_set(&[id_a.clone(), phantom.clone()]);
-        assert_eq!(reachable.len(), 1);
-        assert!(reachable.contains(&id_a));
-        assert!(!reachable.contains(&phantom));
-    }
-
-    #[test]
-    fn test_reverse_reachable_from_set_empty_seeds() {
-        let graph = BuildGraph::new(1000);
-        let reachable = graph.reverse_reachable_from_set(&[]);
-        assert!(reachable.is_empty());
-    }
-
-    #[test]
-    fn test_blast_radius_per_seed() {
-        // A -> B -> C  ;  D (isolated leaf)
-        let mut graph = BuildGraph::new(1000);
-        let drv_a = make_test_drv("aaa", DrvBuildState::Queued);
-        let drv_b = make_test_drv("bbb", DrvBuildState::Queued);
-        let drv_c = make_test_drv("ccc", DrvBuildState::Queued);
-        let drv_d = make_test_drv("ddd", DrvBuildState::Queued);
-        let id_a = drv_a.drv_path.clone();
-        let id_b = drv_b.drv_path.clone();
-        let id_c = drv_c.drv_path.clone();
-        let id_d = drv_d.drv_path.clone();
-        graph.insert_node(drv_a);
-        graph.insert_node(drv_b);
-        graph.insert_node(drv_c);
-        graph.insert_node(drv_d);
-        graph.add_edge(id_a.clone(), id_b.clone());
-        graph.add_edge(id_b.clone(), id_c.clone());
-
-        let radii =
-            graph.blast_radius_per_seed(&[id_a.clone(), id_b.clone(), id_c.clone(), id_d.clone()]);
-
-        // A has nothing depending on it => 0.
-        assert_eq!(radii.get(&id_a).copied(), Some(0));
-        // B has A => 1.
-        assert_eq!(radii.get(&id_b).copied(), Some(1));
-        // C has B and A => 2.
-        assert_eq!(radii.get(&id_c).copied(), Some(2));
-        // D has nothing => 0.
-        assert_eq!(radii.get(&id_d).copied(), Some(0));
-    }
-
-    #[test]
-    fn test_blast_radius_per_seed_missing_seed() {
-        use std::str::FromStr;
-
-        let graph = BuildGraph::new(1000);
-        let phantom =
-            DrvId::from_str("/nix/store/00000000000000000000000000000099-phantom.drv").unwrap();
-        let radii = graph.blast_radius_per_seed(std::slice::from_ref(&phantom));
-        assert_eq!(radii.get(&phantom).copied(), Some(0));
-    }
-
-    #[test]
-    fn test_clear_failure() {
-        let mut graph = BuildGraph::new(1000);
-
-        let drv_a = make_test_drv("aaa", DrvBuildState::Queued);
-        let drv_b = make_test_drv("bbb", DrvBuildState::Completed(DrvBuildResult::Failure));
-
-        let id_a = drv_a.drv_path.clone();
-        let id_b = drv_b.drv_path.clone();
-
-        graph.insert_node(drv_a);
-        graph.insert_node(drv_b);
-
-        graph.add_edge(id_a.clone(), id_b.clone());
-
-        // Propagate failure from B
-        graph.propagate_failure(&id_b);
-
-        assert_eq!(
-            graph.get_node(&id_a).unwrap().build_state,
-            DrvBuildState::TransitiveFailure
-        );
-
-        // B now succeeds
-        graph.update_state(&id_b, DrvBuildState::Completed(DrvBuildResult::Success));
-        let unblocked = graph.clear_failure(&id_b);
-
-        // A should be unblocked
-        assert_eq!(unblocked.len(), 1);
-        assert!(unblocked.contains(&id_a));
-        assert_eq!(
-            graph.get_node(&id_a).unwrap().build_state,
-            DrvBuildState::Queued
-        );
     }
 }

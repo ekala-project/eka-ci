@@ -2,6 +2,8 @@
 
 mod cached_node;
 mod commands;
+#[cfg(test)]
+mod failure_tests;
 pub mod handle;
 mod metrics;
 mod operations;
@@ -140,10 +142,6 @@ impl GraphService {
             // inserted as a node).
             if command_count.is_multiple_of(5000) {
                 self.prune_stale_tracking_entries();
-                let evicted = self.graph.evict_stale_failures();
-                if evicted > 0 {
-                    info!("Evicted {} stale failure tracking entries", evicted);
-                }
             }
         }
 
