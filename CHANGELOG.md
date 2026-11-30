@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Binary cache permissions
+
+- `allowed_repos` (for `[[caches]]` and `[[github_apps]]`) accepts glob
+  patterns such as `myorg/*`, as documented. It used to match exact names
+  only, so the documented example never matched
+- Branch and repository globs now include the `/` next to the wildcard:
+  `release/*` no longer matches `releasefoo`, and `myorg/*` no longer
+  matches `myorg-other/repo`
+- `allowed_branches` on a cache now works. Every push used to be denied
+  because the post-build hook never knew the branch. A build is now pushed
+  when any evaluation referencing it is of an allowed branch (a push to a
+  tracked branch or a PR's base); builds referenced only by PR heads are
+  not pushed to such caches
+- Pushing a multi-output build no longer fails: `$OUT_PATHS` is passed to
+  `nix copy`/`cachix push`/`attic push` as one argument per output path
+  instead of a single space-joined argument
+- Push hooks inherit the server's `PATH` and `HOME` (and nothing else), so
+  `nix` and friends find their helpers and per-user state
+- `ekaci info` reports the real server version instead of a hard-coded
+  `0.1.0`
+
+### Webhook security
+
+- The GitLab webhook token is compared in constant time. The plain string
+  comparison could leak the webhook secret, which is shared with the
+  GitHub and Gitea signature checks, through response timing
+
 ### Configuration
 
 - New `[[admins]]` setting (`services.eka-ci.settings.admins` in the NixOS
@@ -85,6 +112,14 @@
 
 ### NixOS module
 
+- `settings.web.static_dir` defaults to the web UI bundled with the
+  package. It used to fall back to a non-existent directory under
+  `/var/lib/eka-ci`, so the web UI was not served out of the box
+- The missing-webhook-secret warning names the right variable,
+  `GITHUB_WEBHOOK_SECRET`
+- A release channel's `forge` only accepts `"github"` (and defaults to
+  it); GitLab and Gitea promotion was never supported and failed at
+  runtime
 - Raise the service's `LimitNOFILE` to 65536 (was the 1024 default soft
   limit), which the server exhausted with concurrent `nix` subprocesses
 

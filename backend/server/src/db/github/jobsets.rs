@@ -435,7 +435,7 @@ pub async fn get_jobset_by_id(
 ) -> anyhow::Result<Option<JobSetInfo>> {
     let jobset = sqlx::query_as(
         r#"
-        SELECT sha, job, owner, repo_name
+        SELECT sha, job, owner, repo_name, branch
         FROM GitHubJobSets
         WHERE ROWID = ?
         "#,
@@ -472,11 +472,12 @@ pub async fn get_new_or_changed_jobs(
 }
 
 pub async fn get_jobset_info(jobset_id: i64, pool: &Pool<Sqlite>) -> anyhow::Result<JobSetInfo> {
-    let info =
-        sqlx::query_as("SELECT sha, job, owner, repo_name FROM GitHubJobSets WHERE ROWID = ?")
-            .bind(jobset_id)
-            .fetch_one(pool)
-            .await?;
+    let info = sqlx::query_as(
+        "SELECT sha, job, owner, repo_name, branch FROM GitHubJobSets WHERE ROWID = ?",
+    )
+    .bind(jobset_id)
+    .fetch_one(pool)
+    .await?;
 
     Ok(info)
 }
@@ -490,7 +491,7 @@ pub async fn get_reconstitution_context(
 ) -> Result<Option<JobSetInfo>> {
     let info = sqlx::query_as(
         r#"
-        SELECT g.sha, g.job, g.owner, g.repo_name
+        SELECT g.sha, g.job, g.owner, g.repo_name, g.branch
         FROM Job j
         JOIN GitHubJobSets g ON j.jobset = g.ROWID
         JOIN Drv d ON d.ROWID = j.drv_id
@@ -522,7 +523,7 @@ pub async fn get_reconstitution_context_transitive(
             SELECT dr.referrer FROM DrvRefs dr
             JOIN ancestors a ON dr.reference = a.drv_path
         )
-        SELECT g.sha, g.job, g.owner, g.repo_name
+        SELECT g.sha, g.job, g.owner, g.repo_name, g.branch
         FROM ancestors a
         JOIN Drv d ON d.drv_path = a.drv_path
         JOIN Job j ON j.drv_id = d.ROWID

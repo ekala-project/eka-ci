@@ -235,10 +235,12 @@ let
       };
       static_dir = mkOption {
         type = types.nullOr types.path;
-        default = null;
+        default = "${cfg.package}/share/eka-ci/static";
+        defaultText = lib.literalExpression ''"''${config.services.eka-ci.package}/share/eka-ci/static"'';
         description = ''
           Directory containing static frontend files (HTML, CSS, JS).
-          If null, defaults to $XDG_DATA_HOME/ekaci/static.
+          Defaults to the web UI bundled with the package. If null, the
+          server falls back to $XDG_DATA_HOME/ekaci/static.
           Note: bundle_path is a deprecated alias for static_dir.
         '';
       };
@@ -263,8 +265,8 @@ let
         default = null;
         description = ''
           Unix domain socket the CLI client connects to. When `null` the
-          server falls back to `$XDG_RUNTIME_DIR/ekaci.socket`, which under
-          this module resolves to `/run/eka-ci/ekaci.socket`.
+          server falls back to `$XDG_RUNTIME_DIR/ekaci/ekaci.socket`, which
+          under this module resolves to `/run/eka-ci/ekaci/ekaci.socket`.
         '';
       };
     };
@@ -510,13 +512,13 @@ let
     freeformType = settingsFormat.type;
     options = {
       forge = mkOption {
-        type = types.enum [
-          "github"
-          "gitlab"
-          "gitea"
-        ];
+        type = types.enum [ "github" ];
+        default = "github";
         example = "github";
-        description = "Git forge type for this release channel.";
+        description = ''
+          Git forge type for this release channel. Only GitHub is supported
+          for promotion in this release.
+        '';
       };
       owner = mkOption {
         type = types.str;
@@ -741,7 +743,8 @@ let
           arbitrary identifier. Each channel monitors a tracking branch and
           fast-forwards a target branch when specified jobs succeed.
 
-          See `docs/channels.md` for detailed configuration and operational guidance.
+          See <https://github.com/ekala-project/eka-ci/blob/master/backend/docs/channels.md>
+          for detailed configuration and operational guidance.
         '';
       };
       search_index = mkOption {
@@ -898,7 +901,7 @@ in
         ''
           services.eka-ci: no webhook secret is configured. Set one of:
             - services.eka-ci.settings.security.webhook_secret (not recommended; ends up in the Nix store)
-            - services.eka-ci.environmentFile (file containing WEBHOOK_SECRET=...)
+            - services.eka-ci.environmentFile (file containing GITHUB_WEBHOOK_SECRET=...)
             - services.eka-ci.settings.security.allow_insecure_webhooks = true (development only)
           The server will refuse to start without one of these.
           Note: The same webhook secret is used for GitHub, GitLab, and Gitea webhooks.

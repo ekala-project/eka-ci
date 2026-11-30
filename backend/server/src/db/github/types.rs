@@ -74,6 +74,9 @@ pub struct JobSetInfo {
     pub job: String,
     pub owner: String,
     pub repo_name: String,
+    /// Branch whose tip this jobset was evaluated as. Set for PR-base and
+    /// tracking-branch push evaluations, `None` for PR heads.
+    pub branch: Option<String>,
 }
 
 /// Repository information returned by the API
