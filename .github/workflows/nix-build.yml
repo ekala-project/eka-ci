@@ -27,3 +27,20 @@ jobs:
           args+=(--override-input nixpkgs "github:NixOS/nixpkgs/${{ matrix.nixpkgs }}")
         fi
         nix build --print-build-logs "${args[@]}" .#default .#iets
+
+  module-test:
+    name: NixOS module VM test
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Enable KVM
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    - uses: cachix/install-nix-action@v25
+      with:
+        extra_nix_config: |
+          system-features = nixos-test benchmark big-parallel kvm
+    - name: Run module test
+      run: nix build --print-build-logs .#checks.x86_64-linux.module

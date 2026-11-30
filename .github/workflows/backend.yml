@@ -21,6 +21,9 @@ jobs:
     - name: Run tests
       run: nix develop --command cargo test --verbose
       working-directory: ./backend
+    - name: Clippy
+      run: nix develop --command cargo clippy --workspace --all-targets -- -D warnings
+      working-directory: ./backend
 
   format:
     runs-on: ubuntu-latest
