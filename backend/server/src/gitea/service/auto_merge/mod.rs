@@ -10,6 +10,7 @@ use crate::gitea::types::GiteaTask;
 pub(in crate::gitea::service) mod commands;
 
 /// Check auto-merge eligibility and execute if ready
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_check_auto_merge(
     domain: &str,
     owner: &str,
@@ -18,6 +19,7 @@ pub(super) async fn handle_check_auto_merge(
     client: &GiteaClient,
     db_service: &DbService,
     gitea_sender: &tokio::sync::mpsc::Sender<GiteaTask>,
+    default_merge_method: &str,
 ) -> Result<()> {
     info!(
         "Checking auto-merge eligibility for PR #{} in {}/{} on {}",
@@ -125,12 +127,14 @@ pub(super) async fn handle_check_auto_merge(
         }
     }
 
-    // Method: comment request → PR-stored preference → "squash"
-    let merge_method = pending_cmt_merge
-        .as_ref()
-        .and_then(|cmr| cmr.method.as_deref())
-        .or(pr.merge_method.as_deref())
-        .unwrap_or("squash");
+    // Method: comment request → PR-stored preference → server default
+    let merge_method = crate::auto_merge::resolve_merge_method(
+        pending_cmt_merge
+            .as_ref()
+            .and_then(|cmr| cmr.method.as_deref()),
+        pr.merge_method.as_deref(),
+        default_merge_method,
+    );
 
     // Validate against repository settings before trying
     match crate::gitea::actions::validate_merge_method(client, owner, repo_name, merge_method).await

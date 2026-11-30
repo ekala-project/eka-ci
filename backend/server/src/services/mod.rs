@@ -148,7 +148,8 @@ pub async fn start_services(config: Config) -> Result<()> {
                 Some(github_ingress_sender),
                 Some(github_eval_sender),
             )
-            .await?,
+            .await?
+            .with_default_merge_method(config.default_merge_method.clone()),
         )
     } else {
         None
@@ -170,7 +171,8 @@ pub async fn start_services(config: Config) -> Result<()> {
         Some(change_summary_metrics.clone()),
         &config.gitea_instances,
     )
-    .await?;
+    .await?
+    .with_default_merge_method(config.default_merge_method.clone());
 
     info!(
         "GraphService initialized with {} drvs",

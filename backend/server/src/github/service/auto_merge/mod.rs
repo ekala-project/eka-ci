@@ -154,12 +154,14 @@ impl GitHubService {
             }
         }
 
-        // Method: comment request → PR-stored preference → squash.
-        let merge_method = pending_cmt_merge
-            .as_ref()
-            .and_then(|cmr| cmr.method.as_deref())
-            .or(pr.merge_method.as_deref())
-            .unwrap_or("squash");
+        // Method: comment request → PR-stored preference → server default.
+        let merge_method = crate::auto_merge::resolve_merge_method(
+            pending_cmt_merge
+                .as_ref()
+                .and_then(|cmr| cmr.method.as_deref()),
+            pr.merge_method.as_deref(),
+            &self.default_merge_method,
+        );
 
         // Validate against repo settings before trying.
         match actions::validate_merge_method(&octocrab, owner, repo_name, merge_method).await {

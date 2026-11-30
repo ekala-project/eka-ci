@@ -46,6 +46,8 @@ pub struct GiteaService {
     /// Gitea API clients per domain (self-hosted instances)
     gitea_clients: Mutex<HashMap<String, Arc<GiteaClient>>>,
     journal: TaskJournal<GiteaTask>,
+    /// Server-configured fallback merge method for auto/comment merges.
+    default_merge_method: String,
 }
 
 impl GiteaService {
@@ -98,7 +100,14 @@ impl GiteaService {
             change_summary_metrics,
             gitea_clients: Mutex::new(gitea_clients),
             journal: TaskJournal::new(pool, "gitea"),
+            default_merge_method: crate::auto_merge::DEFAULT_MERGE_METHOD.to_string(),
         })
+    }
+
+    /// Set the fallback merge method (server `default_merge_method`).
+    pub fn with_default_merge_method(mut self, method: String) -> Self {
+        self.default_merge_method = method;
+        self
     }
 
     pub fn get_sender(&self) -> mpsc::Sender<GiteaTask> {
@@ -301,6 +310,7 @@ impl GiteaService {
                     &client,
                     &self.db_service,
                     &self.gitea_sender,
+                    &self.default_merge_method,
                 )
                 .await
             },

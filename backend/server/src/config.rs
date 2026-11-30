@@ -1653,7 +1653,7 @@ impl Config {
             graph_lru_capacity: file.graph_lru_capacity.unwrap_or(100_000),
             default_merge_method: file
                 .default_merge_method
-                .unwrap_or_else(|| "squash".to_string()),
+                .unwrap_or_else(|| crate::auto_merge::DEFAULT_MERGE_METHOD.to_string()),
             caches,
             github_apps,
             github_app_order,

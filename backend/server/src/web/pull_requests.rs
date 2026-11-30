@@ -251,11 +251,11 @@ pub(super) async fn manual_merge_pr_handler(
         return resp;
     }
 
-    let merge_method = payload
-        .merge_method
-        .as_deref()
-        .or(Some(state.default_merge_method.as_str()))
-        .unwrap_or("squash");
+    let merge_method = crate::auto_merge::resolve_merge_method(
+        None,
+        payload.merge_method.as_deref(),
+        &state.default_merge_method,
+    );
 
     if merge_method != "merge" && merge_method != "squash" && merge_method != "rebase" {
         return bad_request("Invalid merge method. Must be 'merge', 'squash', or 'rebase'");

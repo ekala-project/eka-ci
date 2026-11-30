@@ -225,7 +225,8 @@ Capacity of the in-memory derivation-graph LRU cache, in nodes. See
 **Type:** `one of "merge", "squash", "rebase"`
 **Default:** `"squash"`
 
-Default merge method used by the `@eka-ci merge` PR comment command.
+Default merge method used for auto-merges and the `@eka-ci merge` PR comment
+command when neither the comment nor the PR's stored preference names one.
 
 ### `settings.web`
 

@@ -4,6 +4,23 @@
 //! for auto-merge. Platform services (GitHub, GitLab, Gitea) use these
 //! functions to evaluate eligibility, then handle platform-specific API calls.
 
+/// Built-in fallback merge method, used when neither the request nor the
+/// server's `default_merge_method` setting names one.
+pub const DEFAULT_MERGE_METHOD: &str = "squash";
+
+/// Pick the merge method for an auto-merge or comment-merge.
+///
+/// Precedence: the method given explicitly in the comment command, then the
+/// PR's stored preference (set via the UI), then the server's configured
+/// `default_merge_method`.
+pub fn resolve_merge_method<'a>(
+    comment_method: Option<&'a str>,
+    stored_method: Option<&'a str>,
+    default_method: &'a str,
+) -> &'a str {
+    comment_method.or(stored_method).unwrap_or(default_method)
+}
+
 /// Represents the state of a merge request's auto-merge eligibility.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,12 +120,14 @@ impl AutoMergeState {
         }
 
         // Check 6: Determine merge method
-        let merge_method = self
-            .comment_merge
-            .as_ref()
-            .and_then(|cmr| cmr.method.clone())
-            .or_else(|| self.merge_method.clone())
-            .unwrap_or_else(|| "squash".to_string());
+        let merge_method = resolve_merge_method(
+            self.comment_merge
+                .as_ref()
+                .and_then(|cmr| cmr.method.as_deref()),
+            self.merge_method.as_deref(),
+            DEFAULT_MERGE_METHOD,
+        )
+        .to_string();
 
         // Check 7: Validate merge method against allowed methods
         if !self.allowed_merge_methods.is_empty()
@@ -139,6 +158,29 @@ mod tests {
             merge_method: Some("squash".to_string()),
             allowed_merge_methods: vec!["squash".to_string(), "merge".to_string()],
         }
+    }
+
+    #[test]
+    fn resolve_prefers_comment_method() {
+        assert_eq!(
+            resolve_merge_method(Some("rebase"), Some("merge"), "squash"),
+            "rebase"
+        );
+    }
+
+    #[test]
+    fn resolve_falls_back_to_stored_method() {
+        assert_eq!(resolve_merge_method(None, Some("merge"), "squash"), "merge");
+    }
+
+    #[test]
+    fn resolve_uses_configured_default_when_unset() {
+        assert_eq!(resolve_merge_method(None, None, "rebase"), "rebase");
+        assert_eq!(resolve_merge_method(None, None, "merge"), "merge");
+        assert_eq!(
+            resolve_merge_method(None, None, DEFAULT_MERGE_METHOD),
+            "squash"
+        );
     }
 
     #[test]

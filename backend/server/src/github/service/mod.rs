@@ -66,6 +66,8 @@ pub struct GitHubService {
     /// Batches check run updates for GraphQL flush (separate rate limit budget).
     pub(crate) batcher: Arc<graphql_batch::CheckRunBatcher>,
     journal: TaskJournal<GitHubTask>,
+    /// Server-configured fallback merge method for auto/comment merges.
+    default_merge_method: String,
 }
 
 /// Upper bound on a single GitHub task. Generous: some tasks (jobset
@@ -159,7 +161,14 @@ impl GitHubService {
             rate_limiter: ApiRateLimiter::new(10.0),
             batcher: Arc::new(graphql_batch::CheckRunBatcher::new()),
             journal: TaskJournal::new(pool, "github"),
+            default_merge_method: crate::auto_merge::DEFAULT_MERGE_METHOD.to_string(),
         })
+    }
+
+    /// Set the fallback merge method (server `default_merge_method`).
+    pub fn with_default_merge_method(mut self, method: String) -> Self {
+        self.default_merge_method = method;
+        self
     }
 
     pub fn get_sender(&self) -> mpsc::Sender<GitHubTask> {

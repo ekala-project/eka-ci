@@ -69,6 +69,12 @@
   the existing 30-minute task timeout; a task that still fails stays in the
   task journal and is replayed on the next start, as before
 - The client's `User-Agent` is now `eka-ci/<version>` instead of `octocrab`
+- `@eka-ci merge` without a method, and auto-merges with no stored method,
+  now use the server's `default_merge_method` setting. The auto-merge
+  evaluator hard-coded `squash` as the fallback, so the setting was only
+  honoured by the web UI's merge button. An explicit method in the comment
+  (`@eka-ci merge rebase`) still takes precedence, followed by the PR's
+  stored preference. The Gitea auto-merger uses the same resolution
 
 ### Experimental features
 

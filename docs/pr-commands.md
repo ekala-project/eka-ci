@@ -9,7 +9,7 @@ feedback users should expect.
 
 | Command | Purpose |
 |---|---|
-| `@eka-ci merge` | Queue the PR to be merged once CI passes, using the PR's stored merge-method preference, or `squash` (see [Merge method selection](#merge-method-selection)). |
+| `@eka-ci merge` | Queue the PR to be merged once CI passes, using the PR's stored merge-method preference, or the server's `default_merge_method` setting (`squash` if unset) (see [Merge method selection](#merge-method-selection)). |
 | `@eka-ci merge merge` | Same, with an explicit `merge` (merge-commit) method. |
 | `@eka-ci merge squash` | Same, with an explicit `squash` method. |
 | `@eka-ci merge rebase` | Same, with an explicit `rebase` method. |
@@ -110,8 +110,9 @@ this order of preference:
 2. The PR's stored merge-method preference, if any. Enabling auto-merge in
    the web UI stores one (the server's `default_merge_method` when none is
    chosen).
-3. `squash`. The server's `default_merge_method` setting is not consulted
-   for comment-driven merges.
+3. The server's `default_merge_method` setting in `ekaci.toml`
+   (`services.eka-ci.settings.default_merge_method` in the NixOS
+   module), which itself defaults to `squash`.
 
 If the selected method is disabled in the repository's merge settings,
 the bot logs a warning and skips auto-merge. No comment is posted in
@@ -230,7 +231,7 @@ Looks good to me!
 @eka-ci merge squash
 ```
 
-Queue a merge with the default method (stored preference, else `squash`):
+Queue a merge with the default method (stored preference, else the server's `default_merge_method`):
 
 ```
 @eka-ci merge

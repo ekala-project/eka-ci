@@ -739,7 +739,7 @@ let
           "rebase"
         ];
         default = "squash";
-        description = "Default merge method used by the `@eka-ci merge` PR comment command.";
+        description = "Default merge method used for auto-merges and the `@eka-ci merge` PR comment command when no method is given.";
       };
       caches = mkOption {
         type = types.listOf cacheType;
