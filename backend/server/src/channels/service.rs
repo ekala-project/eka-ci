@@ -622,12 +622,12 @@ impl ChannelService {
         // row is already open; finalise_evaluation flips it to a
         // terminal status if the decision is Ready or Blocked,
         // and otherwise we stay Waiting for the next conclusion.
-        let job_states = self.snapshot_job_states(&channel, &sha).await?;
-        let decision = evaluate_promotion(&channel, &job_states);
+        let job_states = self.snapshot_job_states(channel, &sha).await?;
+        let decision = evaluate_promotion(channel, &job_states);
 
         match decision {
             PromotionDecision::Ready { required_results } => {
-                let previous_target_sha = self.perform_promotion(&channel, &sha).await?;
+                let previous_target_sha = self.perform_promotion(channel, &sha).await?;
                 let required_json =
                     serde_json::to_string(&required_results).unwrap_or_else(|_| "{}".to_string());
                 crate::db::channels::finalise_evaluation(
@@ -642,10 +642,10 @@ impl ChannelService {
                 .await?;
 
                 // Update GitHub check run to success
-                self.fire_github_check_run(&channel, &sha, PromotionStatus::Promoted, None);
+                self.fire_github_check_run(channel, &sha, PromotionStatus::Promoted, None);
 
                 // Trigger search-index generation for the promoted SHA.
-                self.dispatch_search_index(&channel, &sha);
+                self.dispatch_search_index(channel, &sha);
 
                 info!(
                     event = "channel_promoted",
@@ -656,7 +656,7 @@ impl ChannelService {
                 );
                 // After a terminal decision, promote the pending
                 // SHA (if any) to a fresh evaluation.
-                self.drain_pending(&channel).await?;
+                self.drain_pending(channel).await?;
             },
             PromotionDecision::Blocked {
                 failed_required,
@@ -680,7 +680,7 @@ impl ChannelService {
 
                 // Update GitHub check run to failure with blocked reason
                 self.fire_github_check_run(
-                    &channel,
+                    channel,
                     &sha,
                     PromotionStatus::Blocked,
                     Some(&blocked_json.to_string()),
@@ -694,7 +694,7 @@ impl ChannelService {
                     trigger = %trigger,
                     "channel evaluation blocked by failed required jobs"
                 );
-                self.drain_pending(&channel).await?;
+                self.drain_pending(channel).await?;
             },
             PromotionDecision::Waiting {
                 pending_required,

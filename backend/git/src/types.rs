@@ -143,18 +143,18 @@ impl GitRepo {
                 format!(
                     "{}{}:{}/{}.git",
                     self.protocol.protocol_prefix(),
-                    &self.domain,
-                    &self.owner,
-                    &self.repo
+                    self.domain,
+                    self.owner,
+                    self.repo
                 )
             },
             _ => {
                 format!(
                     "{}{}/{}/{}.git",
                     self.protocol.protocol_prefix(),
-                    &self.domain,
-                    &self.owner,
-                    &self.repo
+                    self.domain,
+                    self.owner,
+                    self.repo
                 )
             },
         }

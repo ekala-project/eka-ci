@@ -510,11 +510,11 @@ fn read_repo_toplevel(path: &mut PathBuf) -> Result<CIConfig> {
 
     debug!("Received ask to read path: {:?}", &path);
     if !path.exists() {
-        anyhow::bail!("No CI config located at {:?}, skipping", &path);
+        anyhow::bail!("No CI config located at {:?}, skipping", path);
     }
 
     let contents = std::fs::read_to_string(&path)?;
-    let config = CIConfig::from_str(&contents)?;
+    let config = contents.parse::<CIConfig>()?;
     Ok(config)
 }
 
@@ -562,7 +562,7 @@ fn load_repo_ci_config_in(
     };
 
     // Try to parse JSON
-    match CIConfig::from_str(&contents) {
+    match contents.parse::<CIConfig>() {
         Ok(config) => CIConfigLoad::Loaded(config),
         Err(e) => CIConfigLoad::Invalid {
             source: source_path,

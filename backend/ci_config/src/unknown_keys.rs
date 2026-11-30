@@ -57,7 +57,7 @@ mod tests {
     use crate::CIConfig;
 
     fn unknown(json: &str) -> Vec<String> {
-        let mut keys = CIConfig::from_str(json).unwrap().unknown_keys().to_vec();
+        let mut keys = json.parse::<CIConfig>().unwrap().unknown_keys().to_vec();
         keys.sort();
         keys
     }

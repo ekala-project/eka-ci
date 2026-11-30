@@ -11,7 +11,9 @@ pub async fn load_config(repo_path: &Path) -> Result<CIConfig> {
         .await
         .with_context(|| format!("failed to read config file at {}", config_path.display()))?;
 
-    let config = CIConfig::from_str(&content).context("failed to parse .ekaci/config.json")?;
+    let config = content
+        .parse::<CIConfig>()
+        .context("failed to parse .ekaci/config.json")?;
 
     Ok(config)
 }

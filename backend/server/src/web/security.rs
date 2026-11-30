@@ -111,6 +111,7 @@ mod path_containment_tests {
         // Path::join with an absolute path replaces the prefix on Unix,
         // producing a candidate that does not start_with(base). Sanity
         // check that this too is rejected.
+        #[allow(clippy::join_absolute_paths)] // the absolute join is the point of this test
         let p = base().join("/etc/passwd");
         assert!(!path_is_under(&base(), &p));
     }

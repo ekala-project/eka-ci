@@ -99,9 +99,10 @@ impl ModelProviderClient for AnthropicClient {
         let text = response
             .content
             .into_iter()
-            .find_map(|block| match block {
-                ContentBlock::Text { text } => Some(text),
+            .map(|block| match block {
+                ContentBlock::Text { text } => text,
             })
+            .next()
             .context("Anthropic response contained no text content")?;
 
         parse_verdict(&text)

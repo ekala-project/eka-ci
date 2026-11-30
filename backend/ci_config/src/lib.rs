@@ -219,8 +219,10 @@ pub struct CIConfig {
     unknown_keys: Vec<String>,
 }
 
-impl CIConfig {
-    pub fn from_str(string: &str) -> Result<Self, serde_json::Error> {
+impl std::str::FromStr for CIConfig {
+    type Err = serde_json::Error;
+
+    fn from_str(string: &str) -> Result<Self, serde_json::Error> {
         let mut config = serde_json::from_str::<Self>(string)?;
         let raw = serde_json::from_str::<serde_json::Value>(string)?;
         config.unknown_keys = unknown_keys::find(&raw, &config);
@@ -229,7 +231,9 @@ impl CIConfig {
         }
         Ok(config)
     }
+}
 
+impl CIConfig {
     pub fn unknown_keys(&self) -> &[String] {
         &self.unknown_keys
     }
@@ -258,7 +262,7 @@ mod tests {
     fn test_allow_eval_failures_spellings_are_equivalent() {
         let parse = |job: &str| {
             let json = format!(r#"{{"jobs": {{"j": {job}}}}}"#);
-            let config = CIConfig::from_str(&json).expect("config must parse");
+            let config = json.parse::<CIConfig>().expect("config must parse");
             assert!(config.unknown_keys().is_empty(), "{job} must be recognised");
             config.jobs["j"].allow_eval_failures
         };
@@ -306,8 +310,8 @@ mod tests {
         assert_eq!(config.checks.get("cargo-test").unwrap().shell, None);
 
         // Verify shell_nix defaults to false
-        assert_eq!(config.checks.get("nixfmt").unwrap().shell_nix, false);
-        assert_eq!(config.checks.get("cargo-test").unwrap().shell_nix, false);
+        assert!(!config.checks.get("nixfmt").unwrap().shell_nix);
+        assert!(!config.checks.get("cargo-test").unwrap().shell_nix);
     }
 
     #[test]
@@ -399,8 +403,8 @@ mod tests {
 
         assert!(config.flake.is_some());
         let flake = config.flake.as_ref().unwrap();
-        assert_eq!(flake.checks.enable, true);
-        assert_eq!(flake.packages.enable, true);
+        assert!(flake.checks.enable);
+        assert!(flake.packages.enable);
     }
 
     #[test]
@@ -442,17 +446,17 @@ mod tests {
             .package_change_summary
             .as_ref()
             .expect("package_change_summary should be present");
-        assert_eq!(pcs.enabled, true);
+        assert!(pcs.enabled);
         assert_eq!(pcs.max_packages_listed, 250);
-        assert_eq!(pcs.include_rebuild_only, true);
+        assert!(pcs.include_rebuild_only);
 
         let ri = config
             .rebuild_impact
             .as_ref()
             .expect("rebuild_impact should be present");
-        assert_eq!(ri.enabled, false);
+        assert!(!ri.enabled);
         assert_eq!(ri.max_top_blast_radius, 10);
-        assert_eq!(ri.compute_full_blast_radius, true);
+        assert!(ri.compute_full_blast_radius);
     }
 
     #[test]
@@ -487,7 +491,7 @@ mod tests {
 
         let job = config.jobs.get("nixpkgs").unwrap();
         assert!(job.passthru_tests.is_some());
-        assert_eq!(job.passthru_tests.as_ref().unwrap().enable, true);
+        assert!(job.passthru_tests.as_ref().unwrap().enable);
 
         let job2 = config.jobs.get("no-passthru").unwrap();
         assert!(job2.passthru_tests.is_none());
@@ -504,14 +508,14 @@ mod tests {
             .expect("Failed to deserialize partial change-summary block");
 
         let pcs = config.package_change_summary.as_ref().unwrap();
-        assert_eq!(pcs.enabled, false);
+        assert!(!pcs.enabled);
         assert_eq!(pcs.max_packages_listed, 100);
-        assert_eq!(pcs.include_rebuild_only, false);
+        assert!(!pcs.include_rebuild_only);
 
         let ri = config.rebuild_impact.as_ref().unwrap();
-        assert_eq!(ri.enabled, false);
+        assert!(!ri.enabled);
         assert_eq!(ri.max_top_blast_radius, 5);
-        assert_eq!(ri.compute_full_blast_radius, false);
+        assert!(!ri.compute_full_blast_radius);
     }
 
     #[test]
@@ -557,13 +561,13 @@ mod tests {
     #[test]
     fn test_default_impls_match_engine_defaults() {
         let pcs = PackageChangeSummaryConfig::default();
-        assert_eq!(pcs.enabled, true);
+        assert!(pcs.enabled);
         assert_eq!(pcs.max_packages_listed, 100);
-        assert_eq!(pcs.include_rebuild_only, false);
+        assert!(!pcs.include_rebuild_only);
 
         let ri = RebuildImpactConfig::default();
-        assert_eq!(ri.enabled, true);
+        assert!(ri.enabled);
         assert_eq!(ri.max_top_blast_radius, 5);
-        assert_eq!(ri.compute_full_blast_radius, false);
+        assert!(!ri.compute_full_blast_radius);
     }
 }

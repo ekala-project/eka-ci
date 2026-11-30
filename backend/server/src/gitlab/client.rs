@@ -625,23 +625,6 @@ mod tests {
     }
 
     #[test]
-    fn test_gitlab_access_levels() {
-        // Document GitLab access level constants for reference
-        const GUEST: i32 = 10;
-        const REPORTER: i32 = 20;
-        const DEVELOPER: i32 = 30;
-        const MAINTAINER: i32 = 40;
-        const OWNER: i32 = 50;
-
-        // Developer is the minimum level for most CI operations
-        assert!(DEVELOPER >= 30);
-        assert!(MAINTAINER >= 30);
-        assert!(OWNER >= 30);
-        assert!(GUEST < 30);
-        assert!(REPORTER < 30);
-    }
-
-    #[test]
     fn test_commit_status_state_serialization() {
         // Ensure CommitStatusState serializes correctly
         let pending = CommitStatusState::Pending;

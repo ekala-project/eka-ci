@@ -124,7 +124,7 @@ async fn test_channel_promotion_on_successful_required_jobs() {
     let promoted_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM ChannelPromotion WHERE channel_id = ? AND status = ?",
     )
-    .bind(&channel.channel_id())
+    .bind(channel.channel_id())
     .bind(PromotionStatus::Promoted.as_i64())
     .fetch_one(&ctx.db_service.pool)
     .await
@@ -229,7 +229,7 @@ async fn test_channel_blocked_on_failed_required_job() {
     let blocked_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM ChannelPromotion WHERE channel_id = ? AND status = ?",
     )
-    .bind(&channel.channel_id())
+    .bind(channel.channel_id())
     .bind(PromotionStatus::Blocked.as_i64())
     .fetch_one(&ctx.db_service.pool)
     .await
@@ -243,7 +243,7 @@ async fn test_channel_blocked_on_failed_required_job() {
     let promoted_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM ChannelPromotion WHERE channel_id = ? AND status = ?",
     )
-    .bind(&channel.channel_id())
+    .bind(channel.channel_id())
     .bind(PromotionStatus::Promoted.as_i64())
     .fetch_one(&ctx.db_service.pool)
     .await

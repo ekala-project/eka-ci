@@ -75,6 +75,8 @@ pub(super) async fn get_pr_github_metadata_handler(
 /// Ensure the authenticated user is a maintainer of every package changed by
 /// the referenced PR. Returns the changed package list on success, or a ready
 /// `Response` describing the failure that the caller should return directly.
+// Returns a ready-made axum `Response` as the error, matching handler conventions.
+#[allow(clippy::result_large_err)]
 async fn ensure_pr_maintainer_access(
     auth_user: &AuthUser,
     owner: &str,

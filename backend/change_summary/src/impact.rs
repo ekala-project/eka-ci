@@ -90,7 +90,7 @@ pub async fn build_rebuild_impact_response(
 
         // Seeds-only mode caps the BFS-eligible seed set; full mode evaluates every seed.
         if !full_blast_radius && rows_for_system.len() > DEFAULT_MAX_BFS_SEEDS {
-            rows_for_system.sort_by(|a, b| (*a.drv_path).cmp(&*b.drv_path));
+            rows_for_system.sort_by(|a, b| str::cmp(&a.drv_path, &b.drv_path));
             rows_for_system.truncate(DEFAULT_MAX_BFS_SEEDS);
         }
 

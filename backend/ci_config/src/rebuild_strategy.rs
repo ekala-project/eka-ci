@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn rebuild_strategy_is_not_an_unknown_key() {
         let json = r#"{ "jobs": { "pkgs": { "file": "a.nix", "rebuild_strategy": "direct-referrers" } } }"#;
-        let config = CIConfig::from_str(json).unwrap();
+        let config = json.parse::<CIConfig>().unwrap();
         assert!(
             config.unknown_keys().is_empty(),
             "{:?}",

@@ -8,7 +8,8 @@ use crate::utils::{pname_from_name, version_from_name};
 #[serde(untagged)]
 pub enum NixEvalItem {
     Error(NixEvalError),
-    Drv(NixEvalDrv),
+    // Boxed: `NixEvalDrv` is far larger than `NixEvalError`.
+    Drv(Box<NixEvalDrv>),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

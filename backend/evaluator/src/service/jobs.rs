@@ -169,7 +169,8 @@ pub async fn process_eval_output<R: tokio::io::AsyncBufRead + Unpin>(
                 );
                 continue;
             },
-            Ok(NixEvalItem::Drv(mut drv)) => {
+            Ok(NixEvalItem::Drv(drv)) => {
+                let mut drv = *drv;
                 drv.attr = join_attr_path(&drv.attr_path, drv.attr);
                 jobs.push(drv);
             },

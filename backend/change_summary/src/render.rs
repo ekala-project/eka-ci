@@ -80,9 +80,11 @@ pub fn render(summary: &ChangeSummary, options: &RenderOptions) -> (String, Rend
 
     let mut truncation = RenderTruncation::default();
 
-    let mut config = RenderConfig::default();
-    // Caller asked us to suppress the rebuild-only count line up-front.
-    config.include_rebuild_only_line = options.include_rebuild_only;
+    let mut config = RenderConfig {
+        // Caller asked us to suppress the rebuild-only count line up-front.
+        include_rebuild_only_line: options.include_rebuild_only,
+        ..RenderConfig::default()
+    };
     let initial = render_with_config(summary, &config, &truncation, options);
     if initial.len() <= GITHUB_CHECK_SUMMARY_SOFT_LIMIT {
         return (initial, truncation);

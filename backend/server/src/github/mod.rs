@@ -28,7 +28,13 @@ pub enum AppRegistrationError {
     #[error("invalid value for $GITHUB_APP_PRIVATE_KEY")]
     InvalidPrivateKey(#[from] jsonwebtoken::errors::Error),
     #[error("")]
-    Octocrab(#[from] octocrab::Error),
+    Octocrab(#[source] Box<octocrab::Error>),
+}
+
+impl From<octocrab::Error> for AppRegistrationError {
+    fn from(e: octocrab::Error) -> Self {
+        Self::Octocrab(Box::new(e))
+    }
 }
 
 /// Register GitHub App from configuration

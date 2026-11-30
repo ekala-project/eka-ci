@@ -1,5 +1,8 @@
 //! Handlers for maintainer requests (public endpoints for users)
 
+// Axum handlers idiomatically return `Result<_, Response>`; boxing would ripple through every handler.
+#![allow(clippy::result_large_err)]
+
 use std::sync::Arc;
 
 use axum::Json;
