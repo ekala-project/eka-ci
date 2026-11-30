@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use octocrab::Octocrab;
 use octocrab::models::webhook_events::{EventInstallation, WebhookEventPayload as WEP};
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -12,7 +11,7 @@ use crate::channels::types::ChannelTask;
 use crate::config::{ChannelConfig, GitHubAppConfig};
 use crate::db::DbService;
 use crate::git::GitTask;
-use crate::github::GitHubTask;
+use crate::github::{AppGate, GitHubApps, GitHubTask};
 use crate::search_index::types::SearchIndexTask;
 
 pub(crate) mod comment_command;
@@ -84,7 +83,7 @@ pub async fn handle_webhook_payload(
     installation: Option<EventInstallation>,
     git_sender: mpsc::Sender<GitTask>,
     github_sender: Option<mpsc::Sender<GitHubTask>>,
-    octocrab: Option<Octocrab>,
+    github_apps: Option<GitHubApps>,
     require_approval: bool,
     merge_queue_require_approval: bool,
     db_service: DbService,
@@ -93,6 +92,11 @@ pub async fn handle_webhook_payload(
     channel_sender: Option<mpsc::Sender<ChannelTask>>,
     search_index_sender: Option<mpsc::Sender<SearchIndexTask>>,
 ) {
+    let installation_id = installation.as_ref().map(event_installation_id);
+    let gate = AppGate {
+        apps: github_apps.clone(),
+        configs: github_app_configs,
+    };
     match webhook_payload {
         WEP::PullRequest(pr) => {
             pull_requests::handle_github_pr(
@@ -101,12 +105,19 @@ pub async fn handle_webhook_payload(
                 github_sender,
                 require_approval,
                 db_service,
-                github_app_configs,
+                gate,
+                installation_id,
             )
             .await
         },
         WEP::WorkflowRun(workflow_run) => {
-            workflows::handle_github_workflow_run(*workflow_run, git_sender, octocrab).await
+            workflows::handle_github_workflow_run(
+                *workflow_run,
+                git_sender,
+                github_apps,
+                installation_id,
+            )
+            .await
         },
         WEP::MergeGroup(merge_group) => {
             merge_queue::handle_github_merge_group(
@@ -116,7 +127,8 @@ pub async fn handle_webhook_payload(
                 github_sender,
                 merge_queue_require_approval,
                 db_service.clone(),
-                github_app_configs,
+                gate,
+                installation_id,
             )
             .await
         },
@@ -125,6 +137,7 @@ pub async fn handle_webhook_payload(
                 *installation_payload,
                 installation,
                 db_service,
+                github_apps,
             )
             .await
         },
@@ -156,5 +169,13 @@ pub async fn handle_webhook_payload(
             .await
         },
         _ => (),
+    }
+}
+
+/// The installation id of an event, whichever form the payload carries.
+fn event_installation_id(installation: &EventInstallation) -> u64 {
+    match installation {
+        EventInstallation::Full(installation) => installation.id.0,
+        EventInstallation::Minimal(installation) => installation.id.0,
     }
 }

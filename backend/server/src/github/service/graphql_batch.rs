@@ -26,6 +26,7 @@ struct PendingUpdate {
     repo_node_id: String,
     check_run_node_id: String,
     owner: String,
+    repo: String,
     status: &'static str,
     conclusion: Option<&'static str>,
     /// Optional build log tail for failed check runs.
@@ -37,7 +38,7 @@ struct PendingUpdate {
 
 /// Accumulates check run updates and flushes them as batched GraphQL mutations.
 pub struct CheckRunBatcher {
-    /// Pending updates keyed by owner (for octocrab auth scoping).
+    /// Pending updates (grouped by repository at flush for auth scoping).
     pending: Mutex<Vec<PendingUpdate>>,
 }
 
@@ -57,14 +58,14 @@ impl CheckRunBatcher {
     /// Queue a check run update for batched GraphQL flush.
     pub async fn queue_update(
         &self,
-        owner: &str,
+        (owner, repo): (&str, &str),
         repo_node_id: &str,
         check_run_node_id: &str,
         status: &'static str,
         conclusion: Option<&'static str>,
     ) {
         self.queue_update_with_log(
-            owner,
+            (owner, repo),
             repo_node_id,
             check_run_node_id,
             status,
@@ -77,7 +78,7 @@ impl CheckRunBatcher {
     /// Queue a check run update with optional build log tail.
     pub async fn queue_update_with_log(
         &self,
-        owner: &str,
+        (owner, repo): (&str, &str),
         repo_node_id: &str,
         check_run_node_id: &str,
         status: &'static str,
@@ -88,6 +89,7 @@ impl CheckRunBatcher {
             repo_node_id: repo_node_id.to_string(),
             check_run_node_id: check_run_node_id.to_string(),
             owner: owner.to_string(),
+            repo: repo.to_string(),
             status,
             conclusion,
             log_tail: log_tail.map(cap_output),
@@ -99,7 +101,7 @@ impl CheckRunBatcher {
     /// Used by coalesced gates to render variant status tables.
     pub async fn queue_update_with_output(
         &self,
-        owner: &str,
+        (owner, repo): (&str, &str),
         repo_node_id: &str,
         check_run_node_id: &str,
         status: &'static str,
@@ -111,6 +113,7 @@ impl CheckRunBatcher {
             repo_node_id: repo_node_id.to_string(),
             check_run_node_id: check_run_node_id.to_string(),
             owner: owner.to_string(),
+            repo: repo.to_string(),
             status,
             conclusion,
             log_tail: Some(cap_output(summary)),
@@ -118,31 +121,35 @@ impl CheckRunBatcher {
         });
     }
 
-    /// Drain all pending updates and return them grouped by owner.
-    async fn drain(&self) -> HashMap<String, Vec<PendingUpdate>> {
+    /// Drain all pending updates and return them grouped by repository.
+    async fn drain(&self) -> HashMap<(String, String), Vec<PendingUpdate>> {
         let updates = std::mem::take(&mut *self.pending.lock().await);
-        let mut by_owner: HashMap<String, Vec<PendingUpdate>> = HashMap::new();
+        let mut by_repo: HashMap<(String, String), Vec<PendingUpdate>> = HashMap::new();
         for u in updates {
-            by_owner.entry(u.owner.clone()).or_default().push(u);
+            by_repo
+                .entry((u.owner.clone(), u.repo.clone()))
+                .or_default()
+                .push(u);
         }
-        by_owner
+        by_repo
     }
 
     /// Flush all pending updates as batched GraphQL mutations.
-    /// Returns (total_sent, total_failed).
+    /// `get_octocrab(owner, repo)` returns the client of the GitHub App
+    /// serving that repository. Returns (total_sent, total_failed).
     pub async fn flush<F>(&self, get_octocrab: F) -> (usize, usize)
     where
-        F: Fn(&str) -> Result<Octocrab>,
+        F: Fn(&str, &str) -> Result<Octocrab>,
     {
-        let by_owner = self.drain().await;
+        let by_repo = self.drain().await;
         let mut total_sent = 0usize;
         let mut total_failed = 0usize;
 
-        for (owner, updates) in by_owner {
-            let octocrab = match get_octocrab(&owner) {
+        for ((owner, repo), updates) in by_repo {
+            let octocrab = match get_octocrab(&owner, &repo) {
                 Ok(o) => o,
                 Err(e) => {
-                    warn!("No octocrab for owner {}: {:?}", owner, e);
+                    warn!("No octocrab for {}/{}: {:?}", owner, repo, e);
                     total_failed += updates.len();
                     continue;
                 },
@@ -157,8 +164,9 @@ impl CheckRunBatcher {
                     },
                     Err(e) => {
                         warn!(
-                            "GraphQL batch flush failed for owner {} ({} updates): {:?}",
+                            "GraphQL batch flush failed for {}/{} ({} updates): {:?}",
                             owner,
+                            repo,
                             chunk.len(),
                             e
                         );

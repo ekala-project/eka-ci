@@ -1251,6 +1251,9 @@ pub struct Config {
     pub caches: HashMap<String, CacheConfig>,
     /// GitHub App registry - maps app IDs to configurations
     pub github_apps: HashMap<String, GitHubAppConfig>,
+    /// GitHub App IDs in config-file order (first occurrence of each id).
+    /// When several apps could serve a repository, the earliest wins.
+    pub github_app_order: Vec<String>,
     /// Gitea instance registry - maps domains to configurations
     pub gitea_instances: HashMap<String, GiteaInstanceConfig>,
     /// GitLab instance registry - maps domains to configurations
@@ -1433,7 +1436,13 @@ impl Config {
             }
         }
 
-        // Build GitHub App registry as a HashMap
+        // Build GitHub App registry as a HashMap, remembering file order
+        let mut github_app_order: Vec<String> = Vec::new();
+        for app in &file.github_apps {
+            if !github_app_order.contains(&app.id) {
+                github_app_order.push(app.id.clone());
+            }
+        }
         let github_apps = file
             .github_apps
             .into_iter()
@@ -1628,6 +1637,7 @@ impl Config {
                 .unwrap_or_else(|| "squash".to_string()),
             caches,
             github_apps,
+            github_app_order,
             gitea_instances,
             gitlab_instances,
             channels,
@@ -1739,6 +1749,7 @@ mod redaction_tests {
             default_merge_method: "squash".to_string(),
             caches: HashMap::new(),
             github_apps: HashMap::new(),
+            github_app_order: Vec::new(),
             gitea_instances: HashMap::new(),
             gitlab_instances: HashMap::new(),
             channels: HashMap::new(),
@@ -1848,6 +1859,7 @@ mod redaction_tests {
             default_merge_method: "squash".to_string(),
             caches: HashMap::new(),
             github_apps: HashMap::new(),
+            github_app_order: Vec::new(),
             gitea_instances,
             gitlab_instances,
             channels: HashMap::new(),

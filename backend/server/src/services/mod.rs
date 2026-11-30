@@ -89,37 +89,16 @@ pub async fn start_services(config: Config) -> Result<()> {
     // Wrap GitHub App configs in Arc for sharing across services
     let github_app_configs = Arc::new(config.github_apps.clone());
 
-    // Try to register GitHub App from configuration first, then fall back to env vars
-    let github_app_config = if !config.github_apps.is_empty() {
-        // Use the first configured GitHub App for backward compatibility
-        // Permission checks will be enforced in webhook handlers
-        config.github_apps.values().next()
-    } else {
-        None
-    };
-
-    // Register GitHub app first (but don't create service yet)
-    let maybe_octocrab = match github::register_app_from_config(github_app_config).await {
-        Ok(octocrab) => Some(octocrab),
-        Err(e) => {
-            // In dev environments, there usually is no authentication, but the server should
-            // still be runnable. If someone however tried to configure
-            // authentication, make sure to tell them load and clear if there
-            // was a problem.
-            if matches!(e, github::AppRegistrationError::InvalidEnv(_)) {
-                warn!(
-                    "Skipping GitHub app registration: {}",
-                    anyhow::Chain::new(&e)
-                        .map(|e| e.to_string())
-                        .collect::<Vec<_>>()
-                        .join(": ")
-                );
-            } else {
-                Err(e).context("failed to register GitHub app")?;
-            }
-            None
-        },
-    };
+    // Register every configured GitHub App (or the deprecated env-var
+    // app). Each app's client is used for the repositories it serves.
+    let ordered_app_configs = config
+        .github_app_order
+        .iter()
+        .filter_map(|id| config.github_apps.get(id).cloned())
+        .collect();
+    let maybe_github_apps = github::GitHubApps::register(ordered_app_configs)
+        .await
+        .context("failed to register GitHub app")?;
 
     // Create shared metrics registry for all services
     let metrics_registry = Arc::new(Registry::new());
@@ -159,11 +138,11 @@ pub async fn start_services(config: Config) -> Result<()> {
     let (github_eval_sender, github_eval_receiver) = channel::<EvalTask>(100);
 
     // Create GitHubService
-    let maybe_github_service = if let Some(ref octocrab) = maybe_octocrab {
+    let maybe_github_service = if let Some(ref github_apps) = maybe_github_apps {
         Some(
             GitHubService::new(
                 db_service.clone(),
-                octocrab.clone(),
+                github_apps.clone(),
                 graph_handle.clone(),
                 Some(change_summary_metrics.clone()),
                 Some(github_ingress_sender),
@@ -227,7 +206,7 @@ pub async fn start_services(config: Config) -> Result<()> {
     let channel_service = ChannelService::new(
         db_service.clone(),
         channels_registry.clone(),
-        maybe_octocrab.as_ref().map(|o| Arc::new(o.clone())),
+        maybe_github_apps.clone(),
         maybe_github_sender.clone(),
         search_index_sender.clone(),
     );
@@ -345,9 +324,9 @@ pub async fn start_services(config: Config) -> Result<()> {
     let repo_sender = repo_service.get_sender();
 
     let git_service = GitService::new(repo_sender.clone(), db_service.pool.clone())?;
-    let eval_reconciler = maybe_octocrab.clone().map(|octocrab| {
+    let eval_reconciler = maybe_github_apps.clone().map(|github_apps| {
         crate::github::EvalReconciler::new(
-            octocrab,
+            github_apps,
             db_service.clone(),
             git_service.get_sender(),
             crate::github::ApprovalPolicy {
@@ -389,7 +368,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         gitlab_sender,
         gitea_sender,
         Some(scheduler_service.ingress_request_sender()),
-        maybe_octocrab,
+        maybe_github_apps,
         scheduler_service.metrics_registry(),
         config.require_approval,
         config.merge_queue_require_approval,

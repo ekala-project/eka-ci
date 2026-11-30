@@ -14,7 +14,7 @@ impl GitHubService {
         &self,
         ci_check_info: &CICheckInfo,
     ) -> Result<()> {
-        let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+        let octocrab = self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
 
         // Cancel any in-progress configure gate.
         if let Some(check_run_id) = self
@@ -101,7 +101,7 @@ impl GitHubService {
         difference: &JobDifference,
     ) -> Result<()> {
         let jobset_info = self.db_service.get_jobset_info(jobset_id).await?;
-        let octocrab = self.octocrab_for_owner(&jobset_info.owner)?;
+        let octocrab = self.octocrab_for_repo(&jobset_info.owner, &jobset_info.repo_name)?;
 
         let drv = self.db_service.get_drv(drv_id).await?;
         let state = drv
@@ -237,7 +237,7 @@ impl GitHubService {
         check_name: &str,
         check_result_id: i64,
     ) -> Result<()> {
-        let octocrab = self.octocrab_for_owner(owner)?;
+        let octocrab = self.octocrab_for_repo(owner, repo_name)?;
         let check_run =
             actions::create_check_run(&octocrab, owner, repo_name, sha, check_name).await?;
         self.db_service
@@ -267,7 +267,7 @@ impl GitHubService {
     ) -> Result<()> {
         use crate::channels::types::PromotionStatus;
 
-        let octocrab = self.octocrab_for_owner(owner)?;
+        let octocrab = self.octocrab_for_repo(owner, repo_name)?;
         let check_name = format!("release/{}", channel_name);
 
         // Map promotion status to GitHub check run status + conclusion
@@ -428,7 +428,7 @@ impl GitHubService {
                     if let Some(repo_node_id) = repo_node_id {
                         self.batcher
                             .queue_update_with_output(
-                                &check_run.repo_owner,
+                                (&check_run.repo_owner, &check_run.repo_name),
                                 &repo_node_id,
                                 node_id,
                                 gql_status,
@@ -443,17 +443,18 @@ impl GitHubService {
                 }
 
                 self.rate_limiter.acquire().await;
-                let octocrab = match self.octocrab_for_owner(&check_run.repo_owner) {
-                    Ok(o) => o,
-                    Err(e) => {
-                        warn!(
-                            "No installation for owner {} (check_run {}): {:?}",
-                            check_run.repo_owner, check_run.check_run_id, e
-                        );
-                        failed += 1;
-                        continue;
-                    },
-                };
+                let octocrab =
+                    match self.octocrab_for_repo(&check_run.repo_owner, &check_run.repo_name) {
+                        Ok(o) => o,
+                        Err(e) => {
+                            warn!(
+                                "No installation for owner {} (check_run {}): {:?}",
+                                check_run.repo_owner, check_run.check_run_id, e
+                            );
+                            failed += 1;
+                            continue;
+                        },
+                    };
                 match check_run
                     .send_gh_update_with_summary(
                         &octocrab,
@@ -488,7 +489,7 @@ impl GitHubService {
                     if let Some(repo_node_id) = repo_node_id {
                         self.batcher
                             .queue_update(
-                                &check_run.repo_owner,
+                                (&check_run.repo_owner, &check_run.repo_name),
                                 &repo_node_id,
                                 node_id,
                                 gql_status,
@@ -501,17 +502,18 @@ impl GitHubService {
                 }
 
                 self.rate_limiter.acquire().await;
-                let octocrab = match self.octocrab_for_owner(&check_run.repo_owner) {
-                    Ok(o) => o,
-                    Err(e) => {
-                        warn!(
-                            "No installation for owner {} (check_run {}): {:?}",
-                            check_run.repo_owner, check_run.check_run_id, e
-                        );
-                        failed += 1;
-                        continue;
-                    },
-                };
+                let octocrab =
+                    match self.octocrab_for_repo(&check_run.repo_owner, &check_run.repo_name) {
+                        Ok(o) => o,
+                        Err(e) => {
+                            warn!(
+                                "No installation for owner {} (check_run {}): {:?}",
+                                check_run.repo_owner, check_run.check_run_id, e
+                            );
+                            failed += 1;
+                            continue;
+                        },
+                    };
                 match check_run
                     .send_gh_update(&octocrab, &check_run.build_state)
                     .await
@@ -559,7 +561,7 @@ impl GitHubService {
         }
 
         // Fetch from API and cache
-        let octocrab = self.octocrab_for_owner(owner).ok()?;
+        let octocrab = self.octocrab_for_repo(owner, repo).ok()?;
         let repo_info: serde_json::Value = octocrab
             .get(format!("/repos/{}/{}", owner, repo), None::<&()>)
             .await

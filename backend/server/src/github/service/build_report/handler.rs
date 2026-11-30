@@ -67,7 +67,7 @@ impl GitHubService {
             return Ok(());
         }
         self.rate_limiter.acquire().await;
-        let octocrab = self.octocrab_for_owner(&check_run.repo_owner)?;
+        let octocrab = self.octocrab_for_repo(&check_run.repo_owner, &check_run.repo_name)?;
         let conclusion = if neutral {
             CheckRunConclusion::Neutral
         } else {
@@ -96,7 +96,7 @@ impl GitHubService {
         let conclusion = if neutral { "NEUTRAL" } else { "SUCCESS" };
         self.batcher
             .queue_update_with_output(
-                &check_run.repo_owner,
+                (&check_run.repo_owner, &check_run.repo_name),
                 &repo_node_id,
                 node_id,
                 "COMPLETED",

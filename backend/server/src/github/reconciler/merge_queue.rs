@@ -87,7 +87,7 @@ impl EvalReconciler {
         let group = self
             .load_merge_group(octocrab, repo, git_ref, &queue_ref)
             .await?;
-        if !merge_group_permitted(&group, &self.github_app_configs) {
+        if !merge_group_permitted(&group, &self.gate, Some(repo.installation_id as u64)) {
             return Ok(());
         }
         if self.approval.merge_queue && !merge_group_author_approved(&group, &self.db_service).await

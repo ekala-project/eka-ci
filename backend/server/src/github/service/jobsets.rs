@@ -423,7 +423,7 @@ impl GitHubService {
     ) -> Result<()> {
         let (groups, ungrouped) = group_jobs_by_prefix(changed_jobs);
 
-        let octocrab = self.octocrab_for_owner(&ci_check_info.owner)?;
+        let octocrab = self.octocrab_for_repo(&ci_check_info.owner, &ci_check_info.repo_name)?;
 
         // Create individual check_runs for ungrouped (non-dotted) jobs
         for job in &ungrouped {

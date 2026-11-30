@@ -112,7 +112,7 @@ pub(super) async fn handle_github_webhook(
         installation,
         state.git_sender,
         state.github_sender,
-        state.octocrab,
+        state.github_apps,
         state.require_approval,
         state.merge_queue_require_approval,
         state.db_service,

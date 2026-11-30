@@ -803,7 +803,7 @@ pub async fn update_change_summary_check(
 // ---- Issue comments, reactions, and permission checks ----
 //
 // Helpers for the `@eka-ci merge` comment command. All require an
-// installation-authenticated `Octocrab` (i.e. `octocrab_for_owner`).
+// installation-authenticated `Octocrab` (i.e. `octocrab_for_repo`).
 
 /// Map a reaction string to `ReactionContent`; unknown → `Eyes`
 /// (neutral) so typos don't fail the call site.

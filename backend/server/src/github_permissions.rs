@@ -56,6 +56,20 @@ pub fn check_github_app_permission(
     Ok(())
 }
 
+/// Whether a GitHub App may act on a repository at all, ignoring branch
+/// restrictions.
+///
+/// Used to route outbound API calls (check runs, comments, merges) for a
+/// repository to an app. Branch restrictions are enforced where events are
+/// ingested (webhooks, reconciler), and channel promotion passes the target
+/// branch through [`check_github_app_permission`].
+pub fn github_app_allows_repo(github_app: &GitHubAppConfig, owner: &str, repo: &str) -> bool {
+    let permissions = &github_app.permissions;
+    permissions.allow_all
+        || permissions.allowed_repos.is_empty()
+        || repo_matches_any(&format!("{owner}/{repo}"), &permissions.allowed_repos)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +183,35 @@ mod tests {
         };
 
         assert!(check_github_app_permission(&app, &context).is_err());
+    }
+
+    #[test]
+    fn test_allows_repo_ignores_branches() {
+        let app = make_test_github_app(GitHubAppPermissions {
+            allow_all: false,
+            allowed_repos: vec!["org/repo1".to_string()],
+            allowed_branches: vec!["main".to_string()],
+        });
+        assert!(github_app_allows_repo(&app, "org", "repo1"));
+        assert!(!github_app_allows_repo(&app, "org", "repo2"));
+
+        let branch_only = make_test_github_app(GitHubAppPermissions {
+            allow_all: false,
+            allowed_repos: vec![],
+            allowed_branches: vec!["main".to_string()],
+        });
+        assert!(github_app_allows_repo(&branch_only, "org", "anything"));
+    }
+
+    #[test]
+    fn test_allows_repo_glob() {
+        let app = make_test_github_app(GitHubAppPermissions {
+            allow_all: false,
+            allowed_repos: vec!["myorg/*".to_string()],
+            allowed_branches: vec![],
+        });
+        assert!(github_app_allows_repo(&app, "myorg", "anything"));
+        assert!(!github_app_allows_repo(&app, "myorg-other", "repo"));
+        assert!(!github_app_allows_repo(&app, "other", "repo"));
     }
 }

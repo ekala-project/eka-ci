@@ -64,7 +64,7 @@ Rows marked *experimental* exist in the code but do not work end to end yet.
 - **GitHub**: webhooks, check runs, merge queue, PR comment commands, OAuth login for the web UI
 - **GitLab** (*experimental*): webhooks are accepted and merge requests are recorded; no builds, statuses or change summaries yet
 - **Gitea** (*experimental*): webhooks are accepted and pull requests are recorded; no builds, statuses or change summaries yet
-- Multiple `[[github_apps]]` (*experimental*): permission checks consider every app, but credentials come only from the first configured app
+- Multiple `[[github_apps]]`: each repository is routed to the app installed on it whose permissions admit it
 - Lazy check-run creation: only surfaces new, changed, or failed builds to reduce noise
 
 ### Security

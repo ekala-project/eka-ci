@@ -1,18 +1,19 @@
 // Workflow run webhook handling
 
 use anyhow::{Context, bail};
-use octocrab::Octocrab;
 use octocrab::models::webhook_events::payload;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use super::WorkflowRunData;
 use crate::git::GitTask;
+use crate::github::GitHubApps;
 
 async fn handle_github_workflow_requested(
     payload: WorkflowRunData,
     git_sender: mpsc::Sender<GitTask>,
-    octocrab: Option<Octocrab>,
+    github_apps: Option<GitHubApps>,
+    installation_id: Option<u64>,
 ) -> anyhow::Result<()> {
     // Check if there are any pull requests associated with this workflow run
     if payload.pull_requests.is_empty() {
@@ -22,8 +23,13 @@ async fn handle_github_workflow_requested(
     let owner = payload.repository.owner.login;
     let repo_name = payload.repository.name;
 
-    // Fetch the full PR details using octocrab
-    let octocrab = octocrab.context("GitHub App octocrab instance not available")?;
+    // Fetch the full PR details with the client of the app that sent the
+    // event (by installation), else the app serving the repository.
+    let github_apps = github_apps.context("GitHub App octocrab instance not available")?;
+    let octocrab = match installation_id {
+        Some(id) => github_apps.for_installation(id)?,
+        None => github_apps.for_repo(&owner, &repo_name, None)?,
+    };
 
     for pr_number in payload.pull_requests {
         debug!(
@@ -45,7 +51,8 @@ async fn handle_github_workflow_requested(
 pub(super) async fn handle_github_workflow_run(
     workflow_run: payload::WorkflowRunWebhookEventPayload,
     git_sender: mpsc::Sender<GitTask>,
-    octocrab: Option<Octocrab>,
+    github_apps: Option<GitHubApps>,
+    installation_id: Option<u64>,
 ) {
     use payload::WorkflowRunWebhookEventAction as WRWEA;
 
@@ -67,8 +74,14 @@ pub(super) async fn handle_github_workflow_run(
         },
     };
 
-    if let Err(e) = handle_github_workflow_requested(workflow_run_data, git_sender, octocrab).await
-    {
+    let result = handle_github_workflow_requested(
+        workflow_run_data,
+        git_sender,
+        github_apps,
+        installation_id,
+    )
+    .await;
+    if let Err(e) = result {
         warn!("Failed to process github workflow requested: {}", e);
     }
 }

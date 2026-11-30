@@ -20,7 +20,8 @@ pub(super) struct AppState {
     pub(super) gitlab_sender: Option<mpsc::Sender<crate::gitlab::GitLabTask>>,
     pub(super) gitea_sender: Option<mpsc::Sender<crate::gitea::GiteaTask>>,
     pub(super) ingress_sender: Option<mpsc::Sender<IngressTask>>,
-    pub(super) octocrab: Option<octocrab::Octocrab>,
+    /// Registered GitHub Apps; `None` when GitHub integration is disabled.
+    pub(super) github_apps: Option<crate::github::GitHubApps>,
     pub(super) metrics_registry: Arc<Registry>,
     pub(super) require_approval: bool,
     pub(super) merge_queue_require_approval: bool,

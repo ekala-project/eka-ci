@@ -23,7 +23,7 @@ impl GitHubService {
     ) -> Result<()> {
         use crate::github::webhook::comment_command::{CommentCommand, parse_comment_command};
 
-        let octocrab = self.octocrab_for_owner(owner)?;
+        let octocrab = self.octocrab_for_repo(owner, repo_name)?;
 
         // Re-parse rather than carrying a typed command — payload stays
         // POD and parsing stays in one place.

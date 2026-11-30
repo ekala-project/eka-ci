@@ -303,10 +303,11 @@ memory in total. Run the server under a systemd `MemoryMax=` to cap the whole se
 | `credentials` | yes | A credential source (below) that yields `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. |
 | `permissions` | no | Repository/branch restrictions (below). |
 
-At least one entry is needed: PRs and merge groups are only processed when some configured
-app's `permissions` allow the repository and base branch. Several entries are
-*experimental*: every entry's permissions are checked, but credentials come only from the
-first one. See [GitHub App Setup](./github-app-setup.md).
+At least one entry is needed: PRs and merge groups are only processed when the app owning
+the event's installation allows the repository and base branch. Several entries may be
+configured: each repository is served by the first app (in file order) that is installed on
+its owner and permitted for it. See
+[Using Multiple GitHub Apps](./github-app-setup.md#using-multiple-github-apps).
 
 ### `[[caches]]`
 
