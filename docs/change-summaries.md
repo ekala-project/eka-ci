@@ -1,39 +1,15 @@
-# Change Summary Operational Runbook
+# Change Summaries
 
-## Table of Contents
+On every pull request, Eka CI posts a change summary: which packages were added,
+removed, bumped or rebuilt, and how far each change reaches into the package set. It
+appears as a neutral GitHub check run named **EkaCI: Change Summary** and does not gate
+merging.
 
-1. [Overview](#overview)
-2. [Per-Repo Configuration](#per-repo-configuration)
-3. [Metrics](#metrics)
-4. [Endpoints](#endpoints)
-5. [GitHub Check Posting](#github-check-posting)
-6. [Truncation Strategy](#truncation-strategy)
-7. [Cache](#cache)
-8. [Troubleshooting](#troubleshooting)
-9. [Alerts](#alerts)
-
----
-
-## Overview
-
-The change-summary pipeline computes a per-PR view that combines:
-
-- **Package changes** (A1): structured diff between head and base jobsets — Added / Removed / VersionBump / LicenseChange / MaintainerChange / RebuildOnly.
-- **Rebuild impact** (A2): per-system rebuild counts plus per-package "blast radius" (count of transitive dependents) across the in-memory build graph.
-
-Outputs:
-
-- `GET /v1/commits/{sha}/package-changes` — JSON, structured diff only.
-- `GET /v1/commits/{sha}/rebuild-impact` — JSON, impact only.
-- `GET /v1/commits/{sha}/change-summary` — JSON, combined + pre-rendered markdown.
-- `GET /v1/commits/{sha}/change-summary.md` — `text/markdown`, ready to paste.
-- A single GitHub check run per PR head (`EkaCI: Change Summary`), idempotently created/patched on a 5-minute debounce after each jobset evaluation.
-
----
+The first two sections are for repository owners; the rest is an operator runbook.
 
 ## Per-Repo Configuration
 
-Behaviour can be tuned per repository via `.ekaci/config.json`. Both blocks are optional; absent ⇒ engine defaults.
+Behaviour can be tuned per repository via `.ekaci/config.json`. Both blocks are optional; when one is absent, the defaults below apply. Other `.ekaci/config.json` fields are described in [Repository Configuration](./repository-configuration.md). If the file fails to parse, the summary is rendered with the defaults.
 
 ```json
 {
@@ -66,7 +42,24 @@ Behaviour can be tuned per repository via `.ekaci/config.json`. Both blocks are 
 | `max_top_blast_radius` | `5` | Number of top-rebuild packages reported. The web endpoint clamps user-supplied `max_top_blast_radius` query params to ×10 this value. |
 | `compute_full_blast_radius` | `false` | When `true`, walks the full transitive dependent set (expensive on large jobsets — use sparingly). The default mode reports per-seed direct rebuild counts. |
 
-Schema is parsed by `CIConfig` in `backend/server/src/ci/config.rs`. Partial blocks are accepted; missing inner fields fall back to the defaults shown above.
+The schema is defined by `CIConfig` in `backend/ci_config/src/lib.rs`. Partial blocks are accepted; missing inner fields fall back to the defaults shown above.
+
+---
+
+## Overview
+
+The change-summary pipeline computes a per-PR view that combines:
+
+- **Package changes**: structured diff between head and base jobsets — Added / Removed / VersionBump / LicenseChange / MaintainerChange / RebuildOnly.
+- **Rebuild impact**: per-system rebuild counts plus per-package "blast radius" (count of transitive dependents) across the in-memory build graph.
+
+Outputs:
+
+- `GET /v1/commits/{sha}/package-changes` — JSON, structured diff only.
+- `GET /v1/commits/{sha}/rebuild-impact` — JSON, impact only.
+- `GET /v1/commits/{sha}/change-summary` — JSON, combined + pre-rendered markdown.
+- `GET /v1/commits/{sha}/change-summary.md` — `text/markdown`, ready to paste.
+- A single GitHub check run per PR head (`EkaCI: Change Summary`), idempotently created/patched on a 5-minute debounce after each jobset evaluation.
 
 ---
 
@@ -122,7 +115,7 @@ sum(rate(eka_ci_change_summary_total_duration_seconds_count{phase="end_to_end"}[
 | `GET /v1/commits/{sha}/package-changes` | required | Returns full structured diff; never truncated by the orchestrator. Query: `base_sha`, `job`, `max_packages_listed`. |
 | `GET /v1/commits/{sha}/rebuild-impact` | required | Read-through `RebuildImpactCache`. Query: `base_sha`, `job`, `max_top_blast_radius`. |
 | `GET /v1/commits/{sha}/change-summary` | required | Combined; includes pre-rendered markdown. |
-| `GET /v1/commits/{sha}/change-summary.md` | public | Returns the same markdown that posts to the GitHub check. Public per design §10.1 — same data is visible on the PR check tab. |
+| `GET /v1/commits/{sha}/change-summary.md` | public | Returns the same markdown that posts to the GitHub check. Public, because the same data is visible on the PR check tab. |
 
 `max_packages_listed` and `max_top_blast_radius` are clamped to ×10 their defaults to keep payload sizes predictable.
 
@@ -134,7 +127,7 @@ sum(rate(eka_ci_change_summary_total_duration_seconds_count{phase="end_to_end"}[
 - Posted with `status=Completed`, `conclusion=Neutral` (informational; does not gate merge).
 - 5-minute debounce after the last `CreateJobSet` for a head SHA so all jobsets contribute to a single aggregated render.
 - Idempotent: subsequent renders for the same head PATCH the same check run id.
-- Defense-in-depth: a 65,500-byte sender-side cap protects against GitHub's 65,535-char `output.summary` ceiling. Hits append a `_…truncated by sender safety net_` footer; this is rare in practice (the markdown renderer's 60,000-byte soft limit fires first).
+- Defense in depth: every check-run summary is capped at GitHub's 65,535-character `output.summary` limit before sending. An oversized body keeps its first and last 100 lines with an omission marker in between. This rarely fires for change summaries, because the renderer's 60,000-byte soft limit applies first.
 
 ---
 
@@ -179,7 +172,7 @@ DELETE FROM RebuildImpactCache WHERE head_sha = ? AND base_sha = ? AND job = ?;
 ### "Rendered summary is truncated more than expected"
 
 - Inspect `eka_ci_change_summary_truncated_total` rates. A spike usually correlates with a large fan-out PR (touches many packages).
-- Per design §11.1, the per-repo `max_packages_listed` and `max_top_blast_radius` knobs can be raised, but the GitHub 65 535-byte cap is the hard ceiling. Larger PRs always benefit from the `change-summary.md` endpoint, which always returns full markdown.
+- The per-repo `max_packages_listed` and `max_top_blast_radius` knobs can be raised, but GitHub's 65,535-character limit is the hard ceiling. Larger PRs always benefit from the `change-summary.md` endpoint, which always returns full markdown.
 
 ### "Cache hit ratio is low"
 

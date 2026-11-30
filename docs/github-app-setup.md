@@ -25,15 +25,13 @@ Complete guide for creating, configuring, and securing GitHub Apps for eka-ci.
   - [Production Option 2: GitHub App Key File](#production-option-2-github-app-key-file)
   - [Production Option 3: HashiCorp Vault (Recommended)](#production-option-3-hashicorp-vault-recommended)
   - [Production Option 4: AWS Secrets Manager](#production-option-4-aws-secrets-manager)
-  - [Production Option 5: systemd Credentials (Linux with TPM2)](#production-option-5-systemd-credentials-linux-with-tpm2)
-  - [Production Option 6: Instance Metadata (Cloud VMs)](#production-option-6-instance-metadata-cloud-vms)
-  - [Production Option 7: AWS Profile](#production-option-7-aws-profile)
+  - [Production Option 5: systemd Credentials](#production-option-5-systemd-credentials)
+  - [Sources that don't work for GitHub Apps](#sources-that-dont-work-for-github-apps)
 - [Part 4: Installing the GitHub App](#part-4-installing-the-github-app)
   - [Step 1: Install on Your Organization](#step-1-install-on-your-organization)
   - [Step 2: Verify Installation](#step-2-verify-installation)
 - [Part 5: Configuring eka-ci Server](#part-5-configuring-eka-ci-server)
   - [Basic Configuration](#basic-configuration)
-  - [All Credential Source Options](#all-credential-source-options)
   - [Permission Controls](#permission-controls)
   - [Complete Configuration Examples](#complete-configuration-examples)
 - [Part 6: Testing the Setup](#part-6-testing-the-setup)
@@ -56,17 +54,15 @@ Complete guide for creating, configuring, and securing GitHub Apps for eka-ci.
   - [Private Key Format Errors](#private-key-format-errors)
   - [Vault Connection Fails](#vault-connection-fails)
   - [AWS Secrets Manager Fails](#aws-secrets-manager-fails)
-  - [Multiple GitHub Apps Not Supported](#multiple-github-apps-not-supported)
+  - [Multiple GitHub Apps (experimental)](#multiple-github-apps-experimental)
 - [Advanced Topics](#advanced-topics)
   - [Approval Workflow Integration](#approval-workflow-integration)
   - [Merge Queue Support](#merge-queue-support)
   - [OAuth Integration (Optional)](#oauth-integration-optional)
   - [Migration from Environment Variables](#migration-from-environment-variables)
-- [API Reference](#api-reference)
-  - [CredentialSource Enum](#credentialsource-enum)
-  - [GitHubAppConfig Structure](#githubappconfig-structure)
 - [FAQ](#faq)
 - [Related Documentation](#related-documentation)
+- [Contributing](#contributing)
 
 ---
 
@@ -126,7 +122,7 @@ Fill in the basic app information:
 | **GitHub App name** | `eka-ci` (or your preferred name) | Must be unique across GitHub |
 | **Homepage URL** | `https://your-eka-ci-server.com` | Your eka-ci server's public URL |
 | **Description** | `Continuous Integration for Nix projects` | Optional but recommended |
-| **Callback URL** | Leave empty | Not used by eka-ci |
+| **Callback URL** | `https://your-eka-ci-server.com/github/auth/callback` | Only needed if you use this App's client ID/secret for web UI login (see [OAuth](#oauth-integration-optional)); otherwise leave empty |
 | **Setup URL** | Leave empty | Not used by eka-ci |
 
 ### Step 3: Configure Webhook Settings
@@ -136,19 +132,18 @@ This is **critical** for eka-ci to receive events:
 | Field | Value | Notes |
 |-------|-------|-------|
 | **Webhook URL** | `https://your-eka-ci-server.com/github/webhook` | Must be publicly accessible |
-| **Webhook secret** | Generate a strong secret | **IMPORTANT**: Save this securely! |
+| **Webhook secret** | Generate a strong secret | **Required**: the server needs the same value |
 
 **Generating a webhook secret:**
 
 ```bash
-# Generate a random secret
 openssl rand -hex 32
-
-# Example output:
-# 3f8a9c7b2e1d6f4a8b9c7e2d1f6a4b9c8e7d2f1a6b4c9e8d7f2a1b6c4e9d8f7
 ```
 
-⚠️ **Security Note**: The webhook secret verifies that webhook payloads come from GitHub. While eka-ci currently doesn't verify this signature (pending implementation), you should still configure it for future use.
+eka-ci verifies the `X-Hub-Signature-256` HMAC of every delivery and **refuses to start**
+without a secret. Give the server the same value through the `GITHUB_WEBHOOK_SECRET`
+environment variable (preferred) or `[security] webhook_secret` in `ekaci.toml`. The same
+secret is used for GitLab and Gitea webhooks.
 
 **Webhook settings:**
 - **Content type:** `application/json`
@@ -160,13 +155,14 @@ eka-ci requires these **Repository permissions**:
 
 | Permission | Access Level | Purpose |
 |------------|--------------|---------|
-| **Checks** | Read & Write | Create and update CI check runs on PRs |
-| **Contents** | Read only | Receive push events; not used for cloning (clones are unauthenticated, so private repositories are not supported yet) |
-| **Pull requests** | Read only | Receive PR events and read PR metadata |
-| **Metadata** | Read only | Default permission (automatically included) |
+| **Checks** | Read & Write | Create and update CI check runs, including the change summary |
+| **Contents** | Read & Write | Merge PRs (`@eka-ci merge`, auto-merge) and fast-forward release-channel branches. Read-only is enough if you use neither. Cloning is unauthenticated, so private repositories are not supported yet |
+| **Issues** | Read & Write | Reply to and react on `@eka-ci` PR comments |
+| **Pull requests** | Read & Write | Read PR metadata and merge PRs |
+| **Metadata** | Read only | Default permission (automatically included); also used to check a commenter's repository permission |
 
 **Do NOT grant:**
-- Write access to Contents, Pull Requests, or Issues (not needed)
+- Administration, Workflows, Secrets or other repository permissions
 - Any Organization permissions
 - Any Account permissions
 
@@ -176,15 +172,14 @@ Enable these webhook events:
 
 - ✅ **Pull request** - Triggers builds on PR open, update, close
 - ✅ **Pull request review** - Re-checks auto-merge eligibility when maintainers approve or dismiss reviews
-- ✅ **Workflow run** - For approval workflow integration
+- ✅ **Issue comment** - `@eka-ci merge` and other PR comment commands ([PR Comment Commands](pr-commands.md))
+- ✅ **Workflow run** - Re-queues a PR when its workflow run is approved
 - ✅ **Merge group** - For GitHub merge queue support
 - ✅ **Installation** - Tracks when app is installed/uninstalled
 - ✅ **Installation repositories** - Tracks repository access changes
-- ✅ **Push** - Only needed if you use release channels (evaluates and promotes pushed commits)
+- ✅ **Push** - Only needed if you use release channels or search indexes (evaluates and promotes pushed commits)
 
-**Do NOT enable:**
-- Issue events (not used)
-- Other events (creates unnecessary webhook traffic)
+Other events are ignored; leaving them off avoids unnecessary webhook traffic.
 
 ### Step 6: Installation Scope
 
@@ -235,7 +230,9 @@ MIIEpAIBAAKCAQEA1234567890abcdefghijklmnopqrstuvwxyz...
 
 **⚠️ NEVER commit credentials to version control!**
 
-eka-ci supports **8 different methods** for securing GitHub App credentials. Choose based on your environment:
+Whatever the source, eka-ci needs two values from it: `GITHUB_APP_ID` and
+`GITHUB_APP_PRIVATE_KEY` (the PEM contents). The options below differ only in where those
+values live. Remember that TOML inline tables (`{ ... }`) must fit on one line.
 
 ### Development: Environment Variables
 
@@ -245,17 +242,20 @@ eka-ci supports **8 different methods** for securing GitHub App credentials. Cho
 ```bash
 export GITHUB_APP_ID=123456
 export GITHUB_APP_PRIVATE_KEY="$(cat your-app-name.private-key.pem)"
-./eka-ci-server
+export GITHUB_WEBHOOK_SECRET=your-webhook-secret
+./result/bin/eka_ci_server
 ```
 
 **eka-ci configuration** (`~/.config/ekaci/ekaci.toml`):
 ```toml
-# No configuration needed - automatic fallback to environment variables
-# OR explicitly:
 [[github_apps]]
 id = "dev-app"
 credentials = { env = { vars = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY"] } }
 ```
+
+The `[[github_apps]]` entry is required even here: without one the server still
+authenticates from the environment variables (a deprecated fallback), but no app permission
+covers any repository, so every PR is skipped.
 
 ⚠️ **Not recommended for production!** Use one of the secure methods below.
 
@@ -270,14 +270,11 @@ sudo mkdir -p /etc/eka-ci
 sudo chmod 700 /etc/eka-ci
 ```
 
-2. Create a credentials file (JSON format):
+2. Create a credentials file (JSON format; `jq` takes care of escaping the key's newlines):
 ```bash
-sudo tee /etc/eka-ci/github-app.json <<EOF
-{
-  "GITHUB_APP_ID": "123456",
-  "GITHUB_APP_PRIVATE_KEY": "$(cat your-app-name.private-key.pem | sed 's/$/\\n/' | tr -d '\n')"
-}
-EOF
+jq -n --arg id 123456 --rawfile key your-app-name.private-key.pem \
+  '{GITHUB_APP_ID: $id, GITHUB_APP_PRIVATE_KEY: $key}' \
+  | sudo tee /etc/eka-ci/github-app.json > /dev/null
 
 sudo chmod 600 /etc/eka-ci/github-app.json
 sudo chown eka-ci:eka-ci /etc/eka-ci/github-app.json
@@ -290,23 +287,17 @@ id = "production"
 credentials = { file = { path = "/etc/eka-ci/github-app.json" } }
 ```
 
-**Supported file formats:**
+The file must be a JSON object of strings:
 
-**JSON:**
 ```json
 {
   "GITHUB_APP_ID": "123456",
-  "GITHUB_APP_PRIVATE_KEY": "-----BEGIN RSA PRIVATE KEY-----\n..."
+  "GITHUB_APP_PRIVATE_KEY": "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----\n"
 }
 ```
 
-**Key=value:**
-```
-GITHUB_APP_ID=123456
-GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----
-...
------END RSA PRIVATE KEY-----
-```
+`KEY=VALUE` files are also accepted, but only one line per value, so they cannot hold a
+multi-line PEM key. Use JSON, or Option 2 below.
 
 ### Production Option 2: GitHub App Key File
 
@@ -324,13 +315,13 @@ sudo chown eka-ci:eka-ci /etc/eka-ci/github-app-key.pem
 ```toml
 [[github_apps]]
 id = "production"
-credentials = { github-app-key-file = {
-    app_id_env = "GITHUB_APP_ID",
-    key_file = "/etc/eka-ci/github-app-key.pem"
-}}
+
+[github_apps.credentials.github-app-key-file]
+app_id_env = "GITHUB_APP_ID"
+key_file = "/etc/eka-ci/github-app-key.pem"
 ```
 
-3. Set the App ID:
+3. Set the App ID in the server's environment:
 ```bash
 export GITHUB_APP_ID=123456
 ```
@@ -340,18 +331,14 @@ export GITHUB_APP_ID=123456
 **Pros:** Best security, audit logs, automatic rotation
 **Cons:** Requires Vault infrastructure
 
-1. Store credentials in Vault:
+1. Store credentials in Vault (KV v2 engine mounted at `secret`, the only mount eka-ci reads):
 ```bash
-# First, format the private key for JSON (escape newlines)
-PRIVATE_KEY=$(cat your-app-name.private-key.pem | sed 's/$/\\n/' | tr -d '\n')
-
-# Store in Vault
 vault kv put secret/eka-ci/github-app \
   GITHUB_APP_ID="123456" \
-  GITHUB_APP_PRIVATE_KEY="${PRIVATE_KEY}"
+  GITHUB_APP_PRIVATE_KEY=@your-app-name.private-key.pem
 ```
 
-2. Configure eka-ci:
+2. Configure eka-ci (`secret_path` is relative to the `secret` mount):
 ```toml
 [[github_apps]]
 id = "production"
@@ -363,11 +350,7 @@ token_env = "VAULT_TOKEN"
 namespace = "production"  # Optional, for Vault Enterprise
 ```
 
-3. Run eka-ci with Vault token:
-```bash
-export VAULT_TOKEN=s.your-vault-token
-./eka-ci-server
-```
+3. Provide the Vault token to the server, e.g. `VAULT_TOKEN=...` in its environment file.
 
 ### Production Option 4: AWS Secrets Manager
 
@@ -376,14 +359,15 @@ export VAULT_TOKEN=s.your-vault-token
 
 1. Create secret in AWS Secrets Manager:
 ```bash
-# Format the private key
-PRIVATE_KEY=$(cat your-app-name.private-key.pem | sed 's/$/\\n/' | tr -d '\n')
+jq -n --arg id 123456 --rawfile key your-app-name.private-key.pem \
+  '{GITHUB_APP_ID: $id, GITHUB_APP_PRIVATE_KEY: $key}' > /tmp/github-app.json
 
-# Create secret
 aws secretsmanager create-secret \
   --name eka-ci/github-app \
   --description "eka-ci GitHub App credentials" \
-  --secret-string "{\"GITHUB_APP_ID\":\"123456\",\"GITHUB_APP_PRIVATE_KEY\":\"${PRIVATE_KEY}\"}"
+  --secret-string file:///tmp/github-app.json
+
+shred -u /tmp/github-app.json
 ```
 
 2. Configure eka-ci:
@@ -393,8 +377,11 @@ id = "production"
 
 [github_apps.credentials.aws-secrets-manager]
 secret_name = "eka-ci/github-app"
-region = "us-east-1"  # Optional, defaults to AWS_REGION env var
+region = "us-east-1"  # Optional, defaults to the AWS SDK's region resolution
 ```
+
+The server authenticates to Secrets Manager with the standard AWS SDK chain (environment,
+profile, or an EC2 instance role).
 
 3. Ensure eka-ci has IAM permissions:
 ```json
@@ -410,81 +397,43 @@ region = "us-east-1"  # Optional, defaults to AWS_REGION env var
 }
 ```
 
-### Production Option 5: systemd Credentials (Linux with TPM2)
+### Production Option 5: systemd Credentials
 
-**Pros:** Hardware-encrypted, no external dependencies
-**Cons:** Requires systemd 250+, TPM2 chip
+**Pros:** Encrypted at rest (TPM2 or host key), no external dependencies
+**Cons:** Requires systemd 250+
 
-1. Create credential file:
+1. Create the credential (JSON, so it can hold both values) and encrypt it:
 ```bash
-# Format credentials as JSON
-cat > /tmp/github-app.json <<EOF
-{
-  "GITHUB_APP_ID": "123456",
-  "GITHUB_APP_PRIVATE_KEY": "$(cat your-app-name.private-key.pem | sed 's/$/\\n/' | tr -d '\n')"
-}
-EOF
+jq -n --arg id 123456 --rawfile key your-app-name.private-key.pem \
+  '{GITHUB_APP_ID: $id, GITHUB_APP_PRIVATE_KEY: $key}' \
+  | sudo systemd-creds encrypt --name=github-app-credentials - \
+      /etc/credstore.encrypted/github-app-credentials
 ```
 
-2. Encrypt with systemd:
-```bash
-# Encrypt using TPM2
-sudo systemd-creds encrypt \
-  --name=github-app-credentials \
-  /tmp/github-app.json \
-  /var/lib/systemd/credential/github-app.cred
-
-# Clean up plaintext
-shred -u /tmp/github-app.json
-```
-
-3. Configure systemd service:
+2. Configure the systemd service:
 ```ini
 [Service]
-LoadCredential=github-app-credentials:/var/lib/systemd/credential/github-app.cred
+LoadCredentialEncrypted=github-app-credentials
 ```
 
-4. Configure eka-ci:
+On NixOS, use `services.eka-ci.credentials` instead (see [NixOS Module](nixos-module.md)).
+
+3. Configure eka-ci:
 ```toml
 [[github_apps]]
 id = "production"
 credentials = { systemd-credential = { name = "github-app-credentials" } }
 ```
 
-### Production Option 6: Instance Metadata (Cloud VMs)
+### Sources that don't work for GitHub Apps
 
-**Pros:** No credentials on disk, automatic rotation
-**Cons:** Requires IAM role setup, cloud-specific
+`instance-metadata` and `aws-profile` only produce AWS keys (`AWS_ACCESS_KEY_ID`, ...), never
+`GITHUB_APP_ID` or `GITHUB_APP_PRIVATE_KEY`, so registration fails with
+`GITHUB_APP_ID not found in credentials`. On EC2, use AWS Secrets Manager (Option 4) instead:
+it authenticates with the instance role automatically. `cachix-token` and `none` are for
+caches only.
 
-For EC2/GCP/Azure instances with IAM roles that can access AWS Secrets Manager:
 
-```toml
-[[github_apps]]
-id = "cloud-production"
-credentials = "instance-metadata"
-```
-
-The instance profile must have permissions to access Secrets Manager (see Option 4).
-
-### Production Option 7: AWS Profile
-
-**Pros:** Uses existing AWS credentials
-**Cons:** AWS-specific
-
-Use credentials from `~/.aws/credentials`:
-
-```toml
-[[github_apps]]
-id = "aws-profile-app"
-credentials = { aws-profile = { profile = "eka-ci-production" } }
-```
-
-**~/.aws/credentials:**
-```ini
-[eka-ci-production]
-aws_access_key_id = AKIAIOSFODNN7EXAMPLE
-aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
-```
 
 ---
 
@@ -503,15 +452,12 @@ aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
 
 ### Step 2: Verify Installation
 
-eka-ci automatically tracks installations via webhooks. Check the logs:
+eka-ci tracks installations via webhooks. In GitHub, check that the `installation` delivery
+under **Advanced → Recent Deliveries** succeeded (HTTP 200). With `RUST_LOG=debug`, the server
+logs:
 
-```bash
-# Look for installation confirmation
-journalctl -u eka-ci -f | grep -i "installation"
-
-# Expected output:
-# INFO eka_ci_server::github::webhook: Received installation event: created
-# INFO eka_ci_server::db: Stored GitHub installation: id=12345678
+```
+DEBUG eka_ci_server::github::webhook::installations: Received installation event: Created for installation 12345678 (myorg)
 ```
 
 ---
@@ -523,6 +469,12 @@ journalctl -u eka-ci -f | grep -i "installation"
 Create or edit `~/.config/ekaci/ekaci.toml`:
 
 ```toml
+# require_approval defaults to true: only approved users trigger PR builds.
+# Admins are always approved and can approve others in the web UI.
+[[admins]]
+username = "octocat"
+github_id = 583231   # gh api users/octocat -q .id
+
 # GitHub App configuration
 [[github_apps]]
 id = "main"
@@ -530,65 +482,16 @@ id = "main"
 # Choose ONE credential source from Part 3
 credentials = { file = { path = "/etc/eka-ci/github-app.json" } }
 
-# Permissions (optional, defaults to allow all)
+# Permissions (optional; allow all repositories by default)
 [github_apps.permissions]
 allow_all = true
 ```
 
-### All Credential Source Options
+Plus the webhook secret, in the environment: `GITHUB_WEBHOOK_SECRET=...`. See
+[Server Configuration](server-configuration.md) for every key and
+[credential source](server-configuration.md#credentials).
 
-Quick reference for all available credential sources:
 
-```toml
-# 1. Environment Variables
-[[github_apps]]
-id = "env-based"
-credentials = { env = { vars = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY"] } }
-
-# 2. File (JSON or key=value)
-[[github_apps]]
-id = "file-based"
-credentials = { file = { path = "/etc/eka-ci/github-app.json" } }
-
-# 3. GitHub App Key File
-[[github_apps]]
-id = "key-file"
-credentials = { github-app-key-file = {
-    app_id_env = "GITHUB_APP_ID",
-    key_file = "/etc/eka-ci/github-app-key.pem"
-}}
-
-# 4. HashiCorp Vault
-[[github_apps]]
-id = "vault"
-[github_apps.credentials.vault]
-address = "https://vault.example.com:8200"
-secret_path = "eka-ci/github-app"
-token_env = "VAULT_TOKEN"
-namespace = "production"  # Optional
-
-# 5. AWS Secrets Manager
-[[github_apps]]
-id = "aws-sm"
-[github_apps.credentials.aws-secrets-manager]
-secret_name = "eka-ci/github-app"
-region = "us-east-1"  # Optional
-
-# 6. systemd Credentials
-[[github_apps]]
-id = "systemd"
-credentials = { systemd-credential = { name = "github-app-credentials" } }
-
-# 7. Instance Metadata
-[[github_apps]]
-id = "imds"
-credentials = "instance-metadata"
-
-# 8. AWS Profile
-[[github_apps]]
-id = "aws-profile"
-credentials = { aws-profile = { profile = "eka-ci-production" } }
-```
 
 ### Permission Controls
 
@@ -599,7 +502,7 @@ GitHub App permissions allow you to restrict which repositories and branches can
 ```toml
 [[github_apps]]
 id = "unrestricted-app"
-credentials = { /* ... */ }
+credentials = { file = { path = "/etc/eka-ci/github-app.json" } }
 
 [github_apps.permissions]
 allow_all = true
@@ -612,7 +515,7 @@ Only specific repositories can use this GitHub App:
 ```toml
 [[github_apps]]
 id = "restricted-app"
-credentials = { /* ... */ }
+credentials = { file = { path = "/etc/eka-ci/github-app.json" } }
 
 [github_apps.permissions]
 allow_all = false
@@ -625,12 +528,12 @@ allowed_repos = [
 
 #### Branch Restrictions
 
-Restrict to specific branches or branch patterns:
+Restrict to specific base branches or branch patterns:
 
 ```toml
 [[github_apps]]
 id = "production-only-app"
-credentials = { /* ... */ }
+credentials = { file = { path = "/etc/eka-ci/github-app.json" } }
 
 [github_apps.permissions]
 allow_all = false
@@ -643,11 +546,15 @@ allowed_branches = [
 ]
 ```
 
-**Glob pattern support:**
+PRs and merge groups are matched against their **base** branch. A PR is only processed if at
+least one configured app allows its repository and base branch.
+
+**Pattern support** (both `allowed_repos` and `allowed_branches`):
 - `"main"` - exact match
-- `"release/*"` - prefix match (e.g., release/v1.0, release/v2.0)
-- `"*/staging"` - suffix match
+- `"release/*"` - prefix match including the slash (`release/v1.0`, not `releasefoo`)
+- `"*/staging"` - suffix match including the slash
 - `"*"` - match all
+- Other wildcard positions (`"myorg/prod-*"`) are not supported and compare literally
 
 ### Complete Configuration Examples
 
@@ -656,29 +563,25 @@ allowed_branches = [
 Simple environment variable-based setup:
 
 ```toml
-# ~/.config/ekaci/ekaci.toml
+[[admins]]
+username = "octocat"
+github_id = 583231
 
-# No github_apps section needed - falls back to environment variables
-# Set: GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY
-```
-
-Or explicitly:
-
-```toml
 [[github_apps]]
 id = "dev"
 credentials = { env = { vars = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY"] } }
 
-[github_apps.permissions]
-allow_all = true
+[security]
+allow_insecure_webhooks = true   # local testing only; set GITHUB_WEBHOOK_SECRET otherwise
 ```
 
 #### Production with Vault
 
-Multi-environment setup with Vault:
-
 ```toml
-# Production app - restricted to production repos
+[[admins]]
+username = "octocat"
+github_id = 583231
+
 [[github_apps]]
 id = "production"
 
@@ -690,30 +593,22 @@ namespace = "production"
 
 [github_apps.permissions]
 allow_all = false
-allowed_repos = ["company/production-*"]
+allowed_repos = ["company/*"]
 allowed_branches = ["main", "release/*"]
-
-# Staging app - restricted to staging repos
-[[github_apps]]
-id = "staging"
-
-[github_apps.credentials.vault]
-address = "https://vault.staging.example.com:8200"
-secret_path = "eka-ci/github-app-staging"
-token_env = "VAULT_TOKEN"
-namespace = "staging"
-
-[github_apps.permissions]
-allow_all = false
-allowed_repos = ["company/staging-*"]
-allowed_branches = ["main", "develop", "feature/*"]
 ```
+
+Use a separate eka-ci server (and GitHub App) per environment: several `[[github_apps]]` in
+one server are experimental (see [Multiple GitHub Apps](#multiple-github-apps-experimental)).
 
 #### AWS-Based Production
 
-Using AWS Secrets Manager with instance metadata:
+Using AWS Secrets Manager, authenticated by the EC2 instance role:
 
 ```toml
+[[admins]]
+username = "octocat"
+github_id = 583231
+
 [[github_apps]]
 id = "aws-production"
 
@@ -736,30 +631,29 @@ allowed_branches = ["main", "release/*"]
 Start eka-ci and verify GitHub App registration:
 
 ```bash
-./eka-ci-server
+GITHUB_WEBHOOK_SECRET=... ./result/bin/eka_ci_server
 
-# Expected log output:
+# Expected log output (among others):
 # INFO eka_ci_server::github: Registering GitHub App from configuration: main
 # INFO eka_ci_server::github: Successfully registered as GitHub app
+# INFO ... Eka CI v0.2.0 — startup complete
+# INFO ...   GitHub App: main
 ```
+
+If it exits with `GitHub webhook secret is not configured`, set `GITHUB_WEBHOOK_SECRET`.
 
 ### Test 2: Create a Test Pull Request
 
-1. Create a test branch in one of your repositories
-2. Make a trivial change and open a PR
-3. Check that eka-ci creates a check run on the PR
+1. Create a test branch in one of your repositories (it needs a `.ekaci/config.json`)
+2. Make a trivial change and open a PR **as an admin or approved user**
+3. Check that eka-ci creates check runs on the PR
 
 **What to look for:**
-- A check run appears on the PR (usually named "eka-ci")
-- Initial status is "Queued" or "In Progress"
-- Check the eka-ci logs for webhook receipt:
-  ```bash
-  journalctl -u eka-ci -f | grep webhook
-
-  # Expected:
-  # INFO eka_ci_server::github::webhook: Received pull_request event: opened
-  # INFO eka_ci_server::scheduler: Queued build for PR #123
-  ```
+- Check runs appear on the PR, including `EkaCI: Change Summary`
+- A PR from an unapproved author gets an `EkaCI: Approval Required (User: @name)` check
+  instead; approve the user in the web UI and push again
+- `No GitHub App has permission for repository ...` in the log means the app's
+  `permissions` don't cover the repository or base branch
 
 ### Test 3: Verify Webhook Delivery
 
@@ -801,28 +695,21 @@ On GitHub:
 
 ### Use Webhook Secrets
 
-Configure a webhook secret and verify signatures in your eka-ci deployment.
-
-⚠️ **Current Status**: Webhook signature verification is planned but not yet implemented in eka-ci. You should still configure a webhook secret for future use.
-
-**To implement verification** (for contributors):
-```rust
-// In webhook handler, verify HMAC-SHA256 signature
-let signature = headers.get("X-Hub-Signature-256");
-let payload = request.body();
-let expected = hmac_sha256(webhook_secret, payload);
-assert_eq!(signature, expected);
-```
+eka-ci verifies the HMAC-SHA256 signature (`X-Hub-Signature-256`) of every GitHub delivery
+and rejects unsigned or mismatched payloads. Keep the secret out of `ekaci.toml` and the Nix
+store: pass it as `GITHUB_WEBHOOK_SECRET` from an environment file or secret manager.
+`allow_insecure_webhooks = true` disables verification and is for local development only.
 
 ### Principle of Least Privilege
 
-Only grant the **minimum required permissions**:
+Only grant the permissions listed in [Step 4](#step-4-configure-permissions):
 
-- ✅ Checks: Read & Write (required)
-- ✅ Contents: Read only (required)
-- ✅ Pull Requests: Read only (required)
-- ❌ **Never** grant write access to Contents, PRs, or Issues
+- ✅ Checks, Contents, Issues, Pull requests: Read & Write (Contents read-only if you use
+  neither merging nor release channels)
+- ✅ Metadata: Read
+- ❌ **Never** grant Administration, Workflows or Secrets
 - ❌ **Never** grant Organization or Account permissions
+- Restrict `[github_apps.permissions]` to the repositories eka-ci should build
 
 ### Monitor and Audit
 
@@ -849,7 +736,7 @@ journalctl -u eka-ci | grep -i "installation"
 - Enable audit logging in Vault/AWS
 - Monitor who accesses GitHub App credentials
 - Review permission configurations regularly
-- Use instance metadata in cloud deployments to avoid storing long-lived credentials
+- On EC2, let AWS Secrets Manager authenticate with the instance role instead of storing long-lived AWS keys
 
 ### Network Security
 
@@ -857,15 +744,12 @@ journalctl -u eka-ci | grep -i "installation"
 - ✅ Use HTTPS (required for production)
 - ✅ Use a valid SSL certificate
 - ✅ Configure firewall to allow GitHub IPs only (optional)
-- ✅ Use webhook secrets when implemented
+- ✅ Always configure a webhook secret
 
 **GitHub IP ranges** (for firewall rules):
 ```bash
 # Download GitHub's IP ranges
 curl https://api.github.com/meta | jq -r '.hooks[]'
-
-# Example firewall rule (iptables)
-iptables -A INPUT -p tcp --dport 443 -s 192.30.252.0/22 -j ACCEPT
 ```
 
 ### Secure the Server
@@ -884,22 +768,17 @@ iptables -A INPUT -p tcp --dport 443 -s 192.30.252.0/22 -j ACCEPT
 
 ### GitHub App Registration Fails
 
-**Error:** `failed to locate $GITHUB_APP_ID`
+**Errors:** `GITHUB_APP_ID not found in credentials`, `Failed to load GitHub App credentials`,
+or (without `[[github_apps]]`) `failed to locate $GITHUB_APP_ID`
 
-**Cause**: Credentials not properly configured
+**Cause**: Credentials not properly configured. The server logs
+`Skipping GitHub app registration` and keeps running without GitHub access.
 
 **Solution**:
-1. Check your configuration file syntax
-2. Verify the credentials file exists and has correct permissions
-3. For Vault/AWS, verify connectivity and permissions
-4. Check eka-ci logs for detailed error messages
-
-If using the configuration file, ensure you have:
-```toml
-[[github_apps]]
-id = "..."
-credentials = { /* valid credential source */ }
-```
+1. Check your configuration file syntax (inline tables on one line)
+2. Verify the credential source yields both `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`
+3. Verify the credentials file exists and is readable by the service user
+4. For Vault/AWS, verify connectivity and permissions
 
 ### Webhooks Not Received
 
@@ -909,14 +788,14 @@ credentials = { /* valid credential source */ }
 
 1. **Verify webhook URL is correct:**
    ```bash
-   curl https://your-eka-ci-server.com/github/webhook
+   curl -i https://your-eka-ci-server.com/github/webhook
    # Should return 405 Method Not Allowed (GET not supported)
    ```
 
 2. **Check GitHub webhook deliveries:**
    - Go to GitHub App settings → Advanced → Recent Deliveries
    - Look for failed deliveries (red X)
-   - Click to see error details
+   - `401` responses usually mean the webhook secret differs from `GITHUB_WEBHOOK_SECRET`
 
 3. **Common webhook errors:**
    - **SSL certificate error**: Fix your SSL cert or disable verification (dev only)
@@ -925,31 +804,26 @@ credentials = { /* valid credential source */ }
 
 4. **Check eka-ci logs:**
    ```bash
-   journalctl -u eka-ci -n 100 | grep webhook
+   journalctl -u eka-ci -n 100 | grep -i webhook
    ```
 
 ### Permission Denied Errors
 
-**Error:** `Repository myorg/myrepo is not allowed to use GitHub App production`
+**Log:** `No GitHub App has permission for repository myorg/myrepo branch main. Skipping PR #12`
 
 **Solution:** Update permissions in config:
 ```toml
 [github_apps.permissions]
 allow_all = false
-allowed_repos = ["myorg/myrepo", "myorg/*"]
+allowed_repos = ["myorg/*"]
 ```
 
-Or if the issue is GitHub App permissions:
+If GitHub API calls fail instead (`Resource not accessible by integration`), the GitHub App
+lacks a permission:
 
-**Cause**: GitHub App doesn't have required permissions
-
-**Solution**:
 1. Go to GitHub App settings → Permissions
-2. Verify:
-   - Checks: Read & Write
-   - Contents: Read
-   - Pull Requests: Read
-3. If you changed permissions, you must **reinstall** the app:
+2. Compare with [Step 4](#step-4-configure-permissions)
+3. If you changed permissions, accept them on each installation:
    - Go to Installations
    - Click "Configure"
    - Accept new permissions
@@ -962,37 +836,25 @@ Or if the issue is GitHub App permissions:
 
 1. Check logs for errors:
    ```bash
-   journalctl -u eka-ci -f | grep -E "(check|error)"
+   journalctl -u eka-ci -f | grep -iE "(check|error)"
    ```
 
 2. Verify repository is configured:
    - Repository must have `.ekaci/config.json`
    - Configuration must define jobs
 
-3. Check GitHub API rate limits:
-   ```bash
-   # The eka-ci server logs should show rate limit status
-   journalctl -u eka-ci | grep "rate limit"
-   ```
+3. Verify the PR author is approved (see [Approval Workflow](#approval-workflow-integration))
+   and the PR is not a draft.
 
 ### Private Key Format Errors
 
 **Error**: "invalid value for $GITHUB_APP_PRIVATE_KEY"
 
-**Cause**: Private key not properly formatted for storage
+**Cause**: The private key lost its newlines or was truncated.
 
-**Solution**:
-
-For JSON files, escape newlines:
+**Solution**: build JSON with `jq --rawfile` (Part 3) rather than by hand, and for
+environment variables preserve newlines:
 ```bash
-# Convert PEM to JSON-safe format
-PRIVATE_KEY=$(cat key.pem | sed 's/$/\\n/' | tr -d '\n')
-echo "{\"GITHUB_APP_PRIVATE_KEY\":\"${PRIVATE_KEY}\"}"
-```
-
-For environment variables, preserve newlines:
-```bash
-# Use actual newlines
 export GITHUB_APP_PRIVATE_KEY="$(cat key.pem)"
 ```
 
@@ -1002,10 +864,11 @@ export GITHUB_APP_PRIVATE_KEY="$(cat key.pem)"
 
 **Checklist:**
 - Verify Vault address is correct
-- Check VAULT_TOKEN environment variable is set
-- Verify secret path exists: `vault kv get secret/eka-ci/github-app`
+- Check the token variable (`token_env`, default `VAULT_TOKEN`) is set for the server
+- Verify the secret exists in the `secret` KV v2 mount: `vault kv get secret/eka-ci/github-app`
+- `secret_path` must be relative to that mount (no `secret/` or `secret/data/` prefix)
 - Check Vault namespace if using enterprise Vault
-- Ensure Vault token has read permissions
+- Ensure Vault token has read permissions on `secret/data/<path>`
 
 ### AWS Secrets Manager Fails
 
@@ -1018,28 +881,11 @@ export GITHUB_APP_PRIVATE_KEY="$(cat key.pem)"
 - Ensure IAM permissions include `secretsmanager:GetSecretValue`
 - Check secret is in JSON format with correct keys
 
-### Multiple GitHub Apps Not Supported
+### Multiple GitHub Apps (experimental)
 
-**Current Status**: eka-ci uses the first configured GitHub App for all repositories.
-
-**Workaround**: Use permission restrictions to limit apps to specific repos:
-```toml
-[[github_apps]]
-id = "prod"
-credentials = { /* ... */ }
-
-[github_apps.permissions]
-allowed_repos = ["myorg/prod-*"]
-
-[[github_apps]]
-id = "dev"
-credentials = { /* ... */ }
-
-[github_apps.permissions]
-allowed_repos = ["myorg/dev-*"]
-```
-
-⚠️ **Note**: Only the first app will be used currently. Multi-app support is planned.
+You can list several `[[github_apps]]`, but only partially: every entry's `permissions` is
+considered when deciding whether to process a PR, while API credentials come only from the
+first entry. Use one GitHub App per eka-ci server.
 
 ---
 
@@ -1047,20 +893,19 @@ allowed_repos = ["myorg/dev-*"]
 
 ### Approval Workflow Integration
 
-eka-ci supports requiring approval before running builds (to prevent malicious PRs from external contributors):
+`require_approval` defaults to `true`, so builds only run for PRs whose author is on the
+approved-users list (to keep untrusted code off your builders):
 
-1. Enable approval requirement:
-   ```bash
-   ./eka-ci-server --require-approval
-   ```
+1. Declare at least one admin with `[[admins]]`; admins are always approved. The server
+   warns at startup if approval is required and no admins are configured.
+2. A PR from anyone else gets an `EkaCI: Approval Required (User: @name)` check run and is not
+   built.
+3. An admin approves the user in the web UI (or `POST /v1/admin/approved-users`); the next
+   push to the PR builds.
 
-2. Or in systemd:
-   ```ini
-   [Service]
-   Environment="EKA_CI_REQUIRE_APPROVAL=true"
-   ```
-
-3. Approve users via the web UI or API
+To build every PR, set `require_approval = false` in `ekaci.toml`, pass
+`--require-approval false`, or set `EKA_CI_REQUIRE_APPROVAL=false`. Merge-queue builds have a
+separate `merge_queue_require_approval` (default `false`).
 
 ### Merge Queue Support
 
@@ -1072,16 +917,18 @@ eka-ci supports GitHub's merge queue feature:
 
 ### OAuth Integration (Optional)
 
-eka-ci also supports OAuth for web UI authentication:
+eka-ci also supports GitHub OAuth login for the web UI (needed for admin actions such as
+approving users). Use a GitHub OAuth App, or this GitHub App's client ID and secret, with the
+callback URL `https://your-eka-ci-server.com/github/auth/callback`:
 
 ```toml
 [oauth]
-client_id = "your-oauth-app-client-id"
-client_secret = "your-oauth-app-client-secret"
+client_id = "your-oauth-client-id"
 redirect_url = "https://your-eka-ci-server.com/github/auth/callback"
 ```
 
-**Note**: This is separate from the GitHub App and is optional.
+Supply the secrets through the environment: `GITHUB_OAUTH_CLIENT_SECRET` and `JWT_SECRET`
+(without `JWT_SECRET`, sessions end at every restart).
 
 ### Migration from Environment Variables
 
@@ -1091,7 +938,6 @@ redirect_url = "https://your-eka-ci-server.com/github/auth/callback"
 ```bash
 export GITHUB_APP_ID=123456
 export GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----..."
-./eka-ci-server
 ```
 
 **After:**
@@ -1100,7 +946,7 @@ export GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----..."
 ```bash
 vault kv put secret/eka-ci/github-app \
   GITHUB_APP_ID="123456" \
-  GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----..."
+  GITHUB_APP_PRIVATE_KEY=@key.pem
 ```
 
 2. Update configuration:
@@ -1114,80 +960,7 @@ secret_path = "eka-ci/github-app"
 token_env = "VAULT_TOKEN"
 ```
 
-3. Start server with Vault token:
-```bash
-export VAULT_TOKEN=your-vault-token
-./eka-ci-server
-```
-
----
-
-## API Reference
-
-### CredentialSource Enum
-
-All available credential source variants:
-
-```rust
-pub enum CredentialSource {
-    // Environment variables
-    Env { vars: Vec<String> },
-
-    // File-based (JSON or key=value)
-    File { path: PathBuf },
-
-    // AWS profile from ~/.aws/credentials
-    AwsProfile { profile: String },
-
-    // Cachix token (for backward compatibility)
-    CachixToken { env_var: String },
-
-    // HashiCorp Vault
-    Vault {
-        address: String,
-        secret_path: String,
-        token_env: String,
-        namespace: Option<String>,
-    },
-
-    // AWS Secrets Manager
-    AwsSecretsManager {
-        secret_name: String,
-        region: Option<String>,
-    },
-
-    // systemd credentials
-    SystemdCredential { name: String },
-
-    // Instance metadata service
-    InstanceMetadata,
-
-    // GitHub App key file
-    GitHubAppKeyFile {
-        app_id_env: String,
-        key_file: PathBuf,
-    },
-
-    // No authentication
-    None,
-}
-```
-
-### GitHubAppConfig Structure
-
-```rust
-pub struct GitHubAppConfig {
-    pub id: String,
-    pub credentials: CredentialSource,
-    pub permissions: GitHubAppPermissions,
-}
-
-pub struct GitHubAppPermissions {
-    pub allow_all: bool,
-    pub allowed_repos: Vec<String>,
-    pub allowed_branches: Vec<String>,
-}
-```
+3. Replace the two variables with `VAULT_TOKEN` in the server's environment and restart.
 
 ---
 
@@ -1205,25 +978,23 @@ A: No, eka-ci requires a GitHub App. Personal access tokens don't support the re
 **Q: Do I need a separate GitHub App for each repository?**
 A: No, one GitHub App can be installed on multiple repositories in the same organization.
 
-**Q: How do I migrate from environment variables to Vault?**
-A: See [Migration from Environment Variables](#migration-from-environment-variables).
-
 **Q: Is webhook signature verification implemented?**
-A: Not yet. It's mentioned in the architecture but not implemented. You should still configure a webhook secret for future use.
+A: Yes. The server verifies every delivery and refuses to start without a webhook secret.
 
 **Q: Which credential source should I use for production?**
-A: HashiCorp Vault is recommended for best security. AWS Secrets Manager is good for AWS deployments. systemd credentials are excellent for single-server deployments with TPM2.
+A: HashiCorp Vault or AWS Secrets Manager where available; systemd credentials for single-server deployments (including NixOS with sops-nix or agenix).
 
 **Q: Can I configure multiple GitHub Apps?**
-A: Yes, you can configure multiple apps in the config file, but currently only the first one will be used. Use permission controls to route different repos to different apps (with the caveat that only the first app is active).
+A: Experimentally: permission checks consider every app, but credentials come only from the first one.
 
 ---
 
 ## Related Documentation
 
+- [Server Configuration](server-configuration.md) - Every `ekaci.toml` key and credential source
 - [Configuring Caches](configure-caches.md) - Similar credential source configuration for caches
-- [Security Best Practices](security-best-practices.md) - General security guidelines (if exists)
-- [Deployment Guide](deployment.md) - Production deployment strategies (if exists)
+- [NixOS Module](nixos-module.md) - Deployment with systemd credentials
+- [PR Comment Commands](pr-commands.md) - `@eka-ci merge`
 
 ---
 
@@ -1234,8 +1005,3 @@ If you encounter issues with this setup process:
 1. Check existing issues: https://github.com/ekala-project/eka-ci/issues
 2. Report bugs with detailed logs and configuration (redact secrets!)
 3. Contribute improvements to this documentation
-
----
-
-**Last Updated:** 2024-04-10
-**eka-ci Version:** Latest

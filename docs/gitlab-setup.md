@@ -1,455 +1,138 @@
-# GitLab Setup Guide
+# GitLab Setup Guide (Experimental)
 
-This guide explains how to set up EkaCI with GitLab (self-hosted or GitLab.com).
+> **Experimental.** GitLab support is not functional end to end yet. Eka CI accepts and
+> verifies GitLab webhooks and records merge requests, but it does **not** evaluate or
+> build merge requests, and it reports no commit statuses or change summaries to GitLab.
+> Because nothing is built, `@eka-ci merge` requests are recorded but never complete.
+> Release-channel promotion is GitHub-only. Use [GitHub](github-app-setup.md) for
+> production CI.
 
-## Prerequisites
+This page describes the configuration that exists today, so you can wire up a GitLab
+instance ahead of full support.
 
-- EkaCI server running (see [Installation](installation.md))
-- GitLab account with project access
-- Admin access to your GitLab project (to configure webhooks)
+## What works today
 
-## Overview
+| Area | Status |
+|---|---|
+| Webhook endpoint `/gitlab/webhook` with `X-Gitlab-Token` verification | Works |
+| Merge request events: the MR is stored | Works |
+| Note (comment) events: `@eka-ci merge [method\|cancel]` is parsed and queued | Works, but no merge can complete |
+| Evaluating and building merge requests | Not implemented |
+| Commit statuses, change-summary comments | Not implemented |
+| Release channels | GitHub only |
 
-EkaCI integrates with GitLab through:
-1. **Webhooks** - GitLab sends events (merge requests, pushes) to EkaCI
-2. **Commit Status API** - EkaCI reports build status back to GitLab
-3. **Project Access Tokens** - Authentication for API calls
+## Step 1: Create an access token
 
-## Step 1: Create a Project Access Token
+In your GitLab project, go to **Settings → Access Tokens** and create a project access
+token with the `api` scope and at least the `Developer` role. Copy it; GitLab shows it
+only once.
 
-GitLab uses Project Access Tokens for API authentication.
+## Step 2: Configure the Eka CI server
 
-### On GitLab.com or Self-Hosted GitLab:
-
-1. Navigate to your project: `https://gitlab.com/your-org/your-repo`
-2. Go to **Settings** → **Access Tokens**
-3. Click **Add new token**
-4. Configure the token:
-   - **Token name**: `EkaCI`
-   - **Role**: `Developer` or `Maintainer`
-   - **Scopes**: Select:
-     - ☑ `api` - Full API access
-     - ☑ `read_repository` - Read repository
-     - ☑ `write_repository` - Update commit statuses
-5. Click **Create project access token**
-6. **Important**: Copy the token immediately - you won't be able to see it again!
-
-### Token Format
-
-The token will look like:
-```
-glpat-xxxxxxxxxxxxxxxx
-```
-
-## Step 2: Configure EkaCI Server
-
-Add your GitLab token to the EkaCI server configuration.
-
-### Option A: Environment Variable (Single Instance)
-
-```bash
-export GITLAB_TOKEN="glpat-xxxxxxxxxxxxxxxx"
-export GITLAB_DOMAIN="gitlab.com"  # Or your self-hosted domain
-```
-
-### Option B: Configuration File (TOML)
-
-Add to your `ekaci.toml`:
+Add the instance to `ekaci.toml`:
 
 ```toml
 [[gitlab_instances]]
-domain = "gitlab.com"  # Or "gitlab.example.com" for self-hosted
+domain = "gitlab.com"   # or your self-hosted domain, without protocol
 token = "glpat-xxxxxxxxxxxxxxxx"
 ```
 
-### Option C: NixOS Module
+`token` is required for every `[[gitlab_instances]]` entry. Repeat the block for more
+instances.
 
-If using the NixOS module, configure via `services.eka-ci`:
+To keep the token out of the config file for a single instance, omit
+`[[gitlab_instances]]` and set **both** environment variables instead:
 
-```nix
-services.eka-ci = {
-  enable = true;
-  environmentFile = "/run/secrets/eka-ci.env";
-
-  settings.gitlab_instances = [{
-    domain = "gitlab.com";
-    token = null;  # Provided via environmentFile
-  }];
-};
-```
-
-Then in `/run/secrets/eka-ci.env`:
 ```bash
 GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxx
+GITLAB_DOMAIN=gitlab.com
 ```
 
-See the [NixOS Module documentation](nixos-module.md#settingsgitlab_instances) for more details.
+With the NixOS module, put those two lines in the file named by
+`services.eka-ci.environmentFile` and leave `settings.gitlab_instances` empty. Setting
+`token` in Nix puts it in the world-readable Nix store.
 
-### Multiple GitLab Instances
+## Step 3: Configure the webhook
 
-You can configure multiple GitLab instances:
-
-**TOML:**
-```toml
-[[gitlab_instances]]
-domain = "gitlab.com"
-token = "glpat-aaaaaaaaaaaaaa"
-
-[[gitlab_instances]]
-domain = "gitlab.example.com"
-token = "glpat-bbbbbbbbbbbbbb"
-```
-
-**NixOS:**
-```nix
-settings.gitlab_instances = [
-  { domain = "gitlab.com"; token = null; }
-  { domain = "gitlab.example.com"; token = null; }
-];
-```
-
-## Step 3: Configure Webhook
-
-Configure GitLab to send events to your EkaCI server.
-
-### 3.1: Generate a Webhook Secret
-
-Generate a random secret for webhook verification:
+Eka CI uses one webhook secret for all forges. Generate one:
 
 ```bash
 openssl rand -hex 32
 ```
 
-Save this secret - you'll need it for both GitLab and EkaCI.
-
-### 3.2: Configure EkaCI
-
-Add the webhook secret to your EkaCI configuration:
-
-```bash
-export WEBHOOK_SECRET="your-generated-secret"
-```
-
-Or in `config.toml`:
+Give it to the server through the `GITHUB_WEBHOOK_SECRET` environment variable, or in
+`ekaci.toml`:
 
 ```toml
 [security]
 webhook_secret = "your-generated-secret"
 ```
 
-### 3.3: Configure GitLab Webhook
+The server refuses to start without a webhook secret unless
+`allow_insecure_webhooks = true`.
 
-1. Navigate to your GitLab project
-2. Go to **Settings** → **Webhooks**
-3. Click **Add new webhook**
-4. Configure the webhook:
-   - **URL**: `https://your-ekaci-server.com/gitlab/webhook`
-   - **Secret token**: Paste the secret from step 3.1
-   - **Trigger**: Select events:
-     - ☑ Push events
-     - ☑ Merge request events
-     - ☑ Comments (for command processing)
-   - **SSL verification**: ☑ Enable SSL verification (recommended)
-5. Click **Add webhook**
+In GitLab, go to **Settings → Webhooks → Add new webhook**:
 
-### 3.4: Test the Webhook
+- **URL**: `https://your-ekaci-server.example/gitlab/webhook`
+- **Secret token**: the secret from above
+- **Trigger**: Push events, Merge request events, Comments
+- **SSL verification**: enabled
 
-1. Scroll down to your newly created webhook
-2. Click **Test** → **Push events**
-3. Check the response:
-   - **HTTP 204** = Success! ✅
-   - **HTTP 401** = Authentication failed (check secret)
-   - **HTTP 503** = EkaCI not configured properly
+Use **Test → Push events** to check delivery:
 
-## Step 4: Create Repository Configuration
+- **204**: accepted
+- **401**: missing or wrong secret token
+- **503**: the server has no webhook secret configured
+- **400**: missing `X-Gitlab-Event` header or invalid JSON
 
-In your GitLab repository, create `.ekaci/config.json`:
+## Step 4: Repository configuration
+
+Repositories use the same `.ekaci/config.json` as on GitHub; see
+[Repository Configuration](repository-configuration.md). For example:
 
 ```json
 {
   "jobs": {
     "default": {
-      "nixFile": "ci.nix"
+      "file": "/ci.nix"
     }
   },
-  "changeSummary": {
-    "enabled": true,
-    "maxPackages": 50
+  "package_change_summary": {
+    "max_packages_listed": 50
   }
 }
 ```
 
-Example `ci.nix`:
+The file is not yet acted on for GitLab merge requests.
 
-```nix
-{ pkgs ? import <nixpkgs> {} }:
+## Comment commands
 
-{
-  # Your build jobs
-  my-app = pkgs.callPackage ./default.nix {};
-
-  tests = pkgs.runCommand "tests" {
-    buildInputs = [ my-app ];
-  } ''
-    my-app --self-test
-    touch $out
-  '';
-}
-```
-
-## Step 5: Test Integration
-
-### Create a Test Merge Request
-
-1. Create a new branch: `git checkout -b test-ekaci`
-2. Make a small change to trigger CI
-3. Push: `git push origin test-ekaci`
-4. Create a merge request
-
-### Verify CI is Working
-
-You should see:
-1. **Commit status** appears on your MR (pending → running → success/failure)
-2. **EkaCI server logs** show webhook received:
-   ```
-   INFO webhook_received platform=gitlab repo=your-org/your-repo event_type=merge_request
-   ```
-3. **Build starts** in EkaCI
-
-## GitLab-Specific Features
-
-### Merge Request Events
-
-EkaCI responds to these GitLab MR events:
-- **opened** - Start CI for new MRs
-- **synchronize** - Rebuild when commits are added
-- **reopened** - Restart CI when MR is reopened
-
-### Commit Status Reporting
-
-GitLab uses the Commit Status API (not Check Runs like GitHub).
-
-Status states:
-- **pending** - Build queued
-- **running** - Build in progress
-- **success** - Build passed
-- **failed** - Build failed
-
-Statuses appear as icons next to commits and in the MR overview.
-
-### Change Summary Comments
-
-When enabled, EkaCI posts a comment on your MR with:
-- List of packages affected by changes
-- Rebuild impact analysis
-- Direct links to build logs
-
-Example comment:
-```markdown
-## EkaCI Change Summary
-
-**Packages affected**: 12 packages will be rebuilt
-
-### Direct changes (3):
-- `my-app` - Source files modified
-- `my-lib` - Dependencies updated
-- `tests` - Test files changed
-
-### Transitive rebuilds (9):
-- `downstream-app`
-- `integration-tests`
-- ...
-
-[View full report](https://ekaci.example.com/commits/abc123/rebuild-impact)
-```
-
-### Comment Commands
-
-Post commands in MR comments to control EkaCI:
+The comment syntax matches [GitHub](pr-commands.md), with two differences: on GitLab the
+comment must **start** with the command, and matching is case-sensitive (lowercase).
 
 ```
-/ekaci merge
+@eka-ci merge
+@eka-ci merge squash
+@eka-ci merge cancel
 ```
 
-Supported commands:
-- `/ekaci merge [method]` - Merge MR after all checks pass
-  - Optional method: `merge`, `squash`, or `rebase` (defaults to server configuration)
-  - Example: `/ekaci merge squash`
-- `/ekaci retry` - Retry failed builds
-- `/ekaci cancel` - Cancel running builds
-
-### Auto-Merge and Merge Queue
-
-EkaCI supports auto-merging MRs when all checks pass:
-
-**How it works:**
-1. Comment `/ekaci merge` (or `/ekaci merge squash`) on an MR
-2. EkaCI validates permissions and merge method
-3. When all CI checks pass, the MR is automatically merged
-4. Uses the specified merge method (or default from server config)
-
-**Merge methods supported:**
-- `merge` - Creates a merge commit
-- `squash` - Squashes all commits into one
-- `rebase` - Rebases and fast-forwards
-
-**Configuration:**
-```toml
-# In ekaci.toml
-default_merge_method = "squash"  # Default: squash
-```
-
-**NixOS:**
-```nix
-settings.default_merge_method = "squash";  # One of: merge, squash, rebase
-```
+`merge`, `squash` and `rebase` are accepted methods. There are no `retry`, `cancel`
+(build) or `status` commands.
 
 ## Troubleshooting
 
-### Webhook not receiving events
+Check the server logs for webhook handling:
 
-**Check webhook configuration**:
-1. Go to Settings → Webhooks
-2. Click Edit on your webhook
-3. Scroll down to **Recent Deliveries**
-4. Check for error messages
-
-**Common issues**:
-- **Connection refused**: EkaCI server not accessible from GitLab
-- **SSL certificate problem**: Use valid SSL cert or disable SSL verification (not recommended)
-- **401 Unauthorized**: Secret token mismatch
-
-**Test connectivity**:
 ```bash
-# From GitLab server (if self-hosted)
-curl -X POST https://your-ekaci-server.com/gitlab/webhook \
-  -H "X-Gitlab-Token: your-secret" \
-  -H "X-Gitlab-Event: push" \
-  -d '{}'
+journalctl -u eka-ci -f | grep -i gitlab
 ```
 
-### Builds not starting
+Check that the token works:
 
-**Check EkaCI logs**:
 ```bash
-journalctl -u ekaci -f
+curl --header "PRIVATE-TOKEN: $GITLAB_TOKEN" "https://gitlab.com/api/v4/user"
 ```
-
-Look for:
-- `ERROR` messages about webhook parsing
-- Database errors
-- Nix evaluation failures
-
-**Verify configuration**:
-```bash
-# Check token is set
-echo $GITLAB_TOKEN
-
-# Test token validity
-curl --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
-  "https://gitlab.com/api/v4/user"
-```
-
-### Status not appearing on commits
-
-**Verify API permissions**:
-- Token has `api` and `write_repository` scopes
-- Token role is `Developer` or higher
-
-**Check API rate limits**:
-GitLab rate limits API calls. If exceeded, status updates will fail.
-- GitLab.com: 2,000 requests/min per token
-- Self-hosted: Configurable by admin
-
-### Change summaries not posting
-
-**Check configuration**:
-```json
-{
-  "changeSummary": {
-    "enabled": true  // Must be true
-  }
-}
-```
-
-**Check logs**:
-```bash
-# Look for change summary generation errors
-journalctl -u ekaci -f | grep change.summary
-```
-
-## Self-Hosted GitLab
-
-### Additional Configuration
-
-For self-hosted GitLab instances:
-
-```toml
-[gitlab]
-domain = "gitlab.example.com"
-token = "glpat-xxxxxxxxxxxxxxxx"
-# Optional: Use HTTP instead of HTTPS (for testing only!)
-use_https = false
-# Optional: Skip SSL verification (not recommended for production)
-verify_ssl = true
-```
-
-### Firewall Configuration
-
-Ensure your self-hosted GitLab can reach EkaCI:
-
-1. **Outbound HTTPS** - GitLab → EkaCI webhook endpoint
-2. **Inbound API access** - EkaCI → GitLab API (port 443 or custom)
-
-### Network Topology
-
-```
-┌──────────────┐         HTTPS          ┌──────────────┐
-│   GitLab     │ ───── Webhook ──────→  │     EkaCI    │
-│  (gitlab.   │                         │   Server     │
-│  example.   │  ←──── API calls ─────  │              │
-│   com)      │         HTTPS           │              │
-└──────────────┘                         └──────────────┘
-```
-
-## Advanced Features
-
-### Pipeline Integration
-
-While EkaCI replaces GitLab CI for Nix builds, you can still use both:
-
-**.gitlab-ci.yml** (optional):
-```yaml
-# Use GitLab CI for non-Nix tasks
-lint:
-  script:
-    - npm run lint
-
-# EkaCI handles Nix builds automatically
-```
-
-### Protected Branches
-
-Configure protected branch rules in GitLab:
-1. Go to Settings → Repository → Protected Branches
-2. Protect `main` branch
-3. Require "Passed" commit status from EkaCI
-
-### Merge Request Approvals
-
-Combine EkaCI with GitLab's approval system:
-1. Settings → Merge Requests → Approval Rules
-2. Require approvals AND passing EkaCI status
-
-## Next Steps
-
-- [Repository Configuration](repository-configuration.md) - Configure individual repos
-- [Multi-Platform Architecture](multi-platform-architecture.md) - Understand the design
-- [Monitoring](monitoring.md) - Set up metrics and alerts
 
 ## Support
 
-For issues specific to GitLab integration:
-- Check [Troubleshooting](#troubleshooting) above
-- Review EkaCI server logs
-- Open an issue: https://github.com/anthropics/eka-ci/issues
+- Open an issue: https://github.com/ekala-project/eka-ci/issues

@@ -19,17 +19,25 @@
 
 ### Configuration
 
-**Environment Variable:**
-```bash
-export EKA_CI_GRAPH_LRU_CAPACITY=100000
+**NixOS module:**
+```nix
+services.eka-ci.settings.graph_lru_capacity = 100000;
 ```
 
-**Config File** (`~/.config/ekaci/ekaci.toml`):
+**Config File** (`ekaci.toml`, e.g. `~/.config/ekaci/ekaci.toml`):
 ```toml
 graph_lru_capacity = 100000
 ```
 
-**Default:** 100,000 nodes
+**Environment Variable** (in the server's environment, e.g. a systemd
+`Environment=` line; exporting it in your shell does not affect a running
+service):
+```bash
+EKA_CI_GRAPH_LRU_CAPACITY=100000
+```
+
+**Default:** 100,000 nodes. The capacity is read at startup, so every
+change needs a restart (`systemctl restart eka-ci`).
 
 ### Key Metrics
 
@@ -169,10 +177,8 @@ Optimal Capacity = (Peak Node Count × 1.5) + Buffer
    New Capacity = Current Capacity × 1.5
    ```
 
-2. **Set environment variable:**
-   ```bash
-   export EKA_CI_GRAPH_LRU_CAPACITY=150000
-   ```
+2. **Set the new capacity** (`graph_lru_capacity = 150000` in `ekaci.toml`
+   or the NixOS module option)
 
 3. **Restart service:**
    ```bash
@@ -203,10 +209,8 @@ Optimal Capacity = (Peak Node Count × 1.5) + Buffer
    New Capacity = Peak Node Count × 1.3
    ```
 
-2. **Set environment variable:**
-   ```bash
-   export EKA_CI_GRAPH_LRU_CAPACITY=75000
-   ```
+2. **Set the new capacity** (`graph_lru_capacity = 75000` in `ekaci.toml`
+   or the NixOS module option)
 
 3. **Restart service:**
    ```bash
@@ -239,10 +243,7 @@ rate(sum(eka_ci_graph_nodes_total)[1h])
 
 **Solution:**
 1. **Immediate:** Increase capacity by 50%
-   ```bash
-   export EKA_CI_GRAPH_LRU_CAPACITY=150000
-   systemctl restart eka-ci
-   ```
+   Set `graph_lru_capacity = 150000`, then `systemctl restart eka-ci`.
 
 2. **Long-term:** Calculate proper capacity based on workload
 
@@ -265,7 +266,8 @@ rate(sum(eka_ci_graph_nodes_total)[1h])
 rate(eka_ci_graph_cache_reloads_total[5m]) * 60
 
 # Which nodes are being reloaded?
-# Check logs for "Cache miss: reloading"
+# "Cache miss: reloading" is logged at DEBUG; enable it with
+# RUST_LOG=graph=debug,info
 ```
 
 **Possible Causes:**
@@ -276,11 +278,12 @@ rate(eka_ci_graph_cache_reloads_total[5m]) * 60
 
 #### Cause 2: Workload Pattern Changed
 - Many terminal nodes evicted, then accessed again
-- Solution: Increase tier age thresholds
+- Solution: Increase capacity (tier ages of 1h/6h/24h are not configurable)
 
 #### Cause 3: Hot Path Not Protected
-- `is_buildable()` nodes being evicted
-- Solution: Ensure `touch_buildable_check()` is called
+- Non-terminal nodes are pinned and never evicted
+  (`eka_ci_graph_pinned_nodes_total`), so reloads come from terminal nodes
+- Solution: Increase capacity so recently completed nodes stay cached
 
 ---
 
@@ -440,15 +443,10 @@ groups:
    - Minimizes reload rate
    - Optimal utilization: 60-70%
 
-2. **Call `touch_buildable_check()` After `is_buildable()`**
-   - Protects hot path nodes
-   - Prevents thrashing on active builds
-   ```rust
-   if graph_handle.is_buildable(&drv_id) {
-       graph_handle.touch_buildable_check(&drv_id);
-       // ... dispatch build ...
-   }
-   ```
+2. **Rely on Pinning for Active Builds**
+   - Non-terminal nodes (queued, buildable, building) are pinned and are
+     never evicted, so the scheduling hot path does not thrash
+   - Only terminal nodes compete for the remaining capacity
 
 3. **Monitor Utilization Trends**
    - Review every quarter
@@ -553,10 +551,7 @@ Where:
 
 **Immediate Action:**
 1. Double capacity:
-   ```bash
-   export EKA_CI_GRAPH_LRU_CAPACITY=200000
-   systemctl restart eka-ci
-   ```
+   Set `graph_lru_capacity = 200000`, then `systemctl restart eka-ci`.
 
 2. Monitor for 15 minutes
 3. If still thrashing, double again
@@ -577,10 +572,7 @@ Where:
    ```
 
 2. Reduce capacity by 50%:
-   ```bash
-   export EKA_CI_GRAPH_LRU_CAPACITY=50000
-   systemctl start eka-ci
-   ```
+   Set `graph_lru_capacity = 50000`, then `systemctl start eka-ci`.
 
 3. Monitor memory usage
 
@@ -602,7 +594,7 @@ journalctl -u eka-ci --since "1 hour ago" | grep "Cache status"
 # Warnings (last 24 hours)
 journalctl -u eka-ci --since "1 day ago" | grep -E "WARN|ERROR"
 
-# Cache misses (last hour)
+# Cache misses (last hour; requires RUST_LOG=graph=debug)
 journalctl -u eka-ci --since "1 hour ago" | grep "Cache miss"
 ```
 
@@ -610,7 +602,7 @@ journalctl -u eka-ci --since "1 hour ago" | grep "Cache miss"
 
 ```bash
 # Current state
-curl http://localhost:8080/metrics | grep eka_ci_graph
+curl http://localhost:3030/v1/metrics | grep eka_ci_graph
 
 # Or via Prometheus query
 eka_ci_graph_cache_utilization

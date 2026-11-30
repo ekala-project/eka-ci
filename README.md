@@ -13,9 +13,11 @@ Curating a Nix repository shouldn't be bottlenecked by manual review. EkaCI auto
 - **Closure size tracking** -- per-commit output and closure sizes with threshold warnings
 - **Dependency failure tracing** -- trace any failure back to its root-cause derivation
 - **Release channels** -- gated branch promotion when required jobs pass
-- **Search index generation** -- SQLite FTS5 databases for package/file/option search (powers ekapkgs-cli)
+- **Search index generation** -- SQLite FTS5 databases for package and file search (powers ekapkgs-cli)
 
 ## Feature Comparison
+
+Rows marked *experimental* exist in the code but do not work end to end yet.
 
 |                                  | EkaCI | Hydra | ofborg |
 |----------------------------------|-------|-------|--------|
@@ -23,9 +25,9 @@ Curating a Nix repository shouldn't be bottlenecked by manual review. EkaCI auto
 | **Dependency-aware scheduling**  | LRU graph with transitive failure propagation | No | No |
 | **Lazy check-run creation**      | Only new/changed/failed builds | All jobs | All jobs |
 | **Change summaries on PRs**      | Built-in (added/removed/regressed) | Manual | Manual |
-| **Release channels**             | Gated fast-forward promotion | Jobset-based channels | N/A |
+| **Release channels**             | Gated fast-forward promotion (GitHub) | Jobset-based channels | N/A |
 | **Search index generation**      | Post-promotion SQLite FTS5 | Separate service | N/A |
-| **Multi-forge support**          | GitHub, GitLab, Gitea | N/A | GitHub only |
+| **Multi-forge support**          | GitHub; GitLab and Gitea *experimental* | N/A | GitHub only |
 | **Sandboxed evaluation**         | bubblewrap + landlock + pasta | Nix sandbox only | Nix sandbox only |
 | **Remote builder resilience**    | Circuit-breaker with backoff probes | None | None |
 | **Binary cache push**            | S3, Cachix, Attic with per-repo/branch ACLs | S3 | N/A |
@@ -33,7 +35,7 @@ Curating a Nix repository shouldn't be bottlenecked by manual review. EkaCI auto
 | **Build metrics**                | Prometheus (queue depth, phase timing, cache hit rate) | Prometheus | N/A |
 | **MCP endpoint for AI agents**   | `/v1/mcp` with 6 diagnostic tools | N/A | N/A |
 | **Closure size tracking**        | Output + closure size with historical baseline | N/A | N/A |
-| **gRPC builder protocol**        | Dynamic registration and dispatch | N/A | N/A |
+| **gRPC builder protocol**        | *Experimental* (not started by the server yet) | N/A | N/A |
 
 ## Features
 
@@ -50,7 +52,7 @@ Curating a Nix repository shouldn't be bottlenecked by manual review. EkaCI auto
 
 ### Release Channels
 
-- Gated promotion: fast-forward a target branch only when required jobs succeed
+- Gated promotion: fast-forward a target branch only when required jobs succeed (GitHub only)
 - Job classification: `required` (must pass) vs `packages` (tracked but non-blocking)
 - SHA coalescing: latest commit wins during in-flight evaluation
 - Idempotent terminal decisions prevent replay on webhook duplication
@@ -59,9 +61,10 @@ Curating a Nix repository shouldn't be bottlenecked by manual review. EkaCI auto
 
 ### Forge Integration
 
-- **GitHub**: webhooks, check runs, merge queue, OAuth, multi-app credential routing
-- **GitLab**: webhook support with per-instance configuration
-- **Gitea**: webhook support with per-instance configuration
+- **GitHub**: webhooks, check runs, merge queue, PR comment commands, OAuth login for the web UI
+- **GitLab** (*experimental*): webhooks are accepted and merge requests are recorded; no builds, statuses or change summaries yet
+- **Gitea** (*experimental*): webhooks are accepted and pull requests are recorded; no builds, statuses or change summaries yet
+- Multiple `[[github_apps]]` (*experimental*): permission checks consider every app, but credentials come only from the first configured app
 - Lazy check-run creation: only surfaces new, changed, or failed builds to reduce noise
 
 ### Security
@@ -69,27 +72,28 @@ Curating a Nix repository shouldn't be bottlenecked by manual review. EkaCI auto
 - **Sandboxed evaluation and checks**: bubblewrap + landlock with cleared environment
 - **Filtered network**: `pasta`-based egress filtering blocks host and private network access; Nix daemon builds use the daemon's own network
 - **Credential isolation**: server credentials never exposed to repository configs
-- **HMAC-SHA256 webhook verification**
+- **HMAC-SHA256 webhook verification** (required: the server refuses to start without a webhook secret)
+- **PR approval**: by default only approved users (including configured `[[admins]]`) trigger PR builds
 - **NixOS module** with strict systemd hardening (ProtectSystem=strict, PrivateTmp, etc.)
 
 ### Binary Cache Integration
 
 - Backends: S3 (`nix copy`), Cachix, Attic
 - Automatic push of successful builds to configured caches
-- Per-repository and per-branch access control via glob patterns
-- 10 credential sources: environment variables, file (JSON/key=value), HashiCorp Vault, AWS Secrets Manager, AWS profiles, systemd credentials (TPM2), instance metadata (EC2/GCP/Azure), GitHub App key files, Cachix tokens, and `"none"`
+- Per-repository and per-branch access control via glob patterns (`myorg/*`, `release/*`)
+- 10 credential sources: environment variables, file (JSON/key=value), HashiCorp Vault, AWS Secrets Manager, AWS profiles, systemd credentials, instance metadata (AWS EC2 only), GitHub App key files, Cachix tokens, and `"none"`
 
 ### Remote Builders
 
-- SSH-based with per-builder concurrency limits and platform partitioning
+- SSH-based (read from `/etc/nix/machines`) with per-builder concurrency limits and platform partitioning
 - Circuit-breaker: auto-disables builders after 3 connection failures in 120s, recovers via exponential-backoff probes (30s -- 10min)
-- gRPC builder protocol for dynamic self-registration and bidirectional build dispatch
 - Nix daemon wire protocol (harmonia) for fast store queries with connection pooling
+- gRPC builder protocol for dynamic self-registration (*experimental*: the code exists, but the server does not start it yet)
 
 ### Observability
 
-- Prometheus endpoint (`/metrics`): queue depth, success/failure rates, phase timing, cache hit rates, builder health
-- Build log capture with WebSocket streaming
+- Prometheus endpoint (`/v1/metrics`, admin login required): queue depth, success/failure rates, phase timing, cache hit rates, builder health
+- Build log capture, plus live build updates over WebSocket (`/v1/ws/builds`)
 - Structured logging via `tracing`
 - Closure and output size tracking with historical baselines and configurable threshold warnings
 
@@ -99,43 +103,53 @@ Generates a compressed SQLite database (`search.db.zst`) per channel after promo
 
 - **Packages**: attr path, pname, version, description, outputs, main program
 - **Files**: every installed file from successful builds (replaces `nix-locate`)
-- **Options**: NixOS/ekaOS configuration options
+- **Options** (*planned*): the table exists but is always empty; there is no options generator yet
 
 Uploaded to S3 or local filesystem. Powers instant FTS5 lookups in ekapkgs-cli.
 
 ### MCP Integration
 
-Streamable HTTP endpoint at `/v1/mcp` for AI agent diagnostics. Tools: `list_failing_prs`, `get_pr_status`, `get_failing_gates`, `get_build_log`, `get_failure_chain`, `get_drv_details`.
+Streamable HTTP endpoint at `/v1/mcp` for AI agent diagnostics, enabled with an `[mcp]` section. Tools: `list_failing_prs`, `get_pr_status`, `get_failing_gates`, `get_build_log`, `get_failure_chain`, `get_drv_details`. The endpoint is unauthenticated, so do not expose it publicly.
 
 ### CLI
 
-The `ekaci` CLI communicates over a Unix socket:
+The `ekaci` CLI talks to the server over its Unix socket (`-s/--socket`) or its HTTP API (`--api`, default `http://127.0.0.1:3030`):
 
-- `ekaci pr` -- PR status and active jobsets
-- `ekaci job` / `ekaci jobs` -- trigger builds, query status
-- `ekaci drv info` / `ekaci drv deps` -- derivation details and dependency trees
-- `ekaci log` -- stream build logs
-- `ekaci check` -- run repository checks locally in the sandbox
-- `ekaci channel status` -- promotion history
-- `ekaci resync-checks` -- re-sync check-run states to the forge
+- `ekaci info` -- server information (socket)
+- `ekaci pr <owner> <repo> <number>` -- PR status and progress (HTTP)
+- `ekaci jobs` / `ekaci jobset <id>` -- active jobsets and their derivations (HTTP)
+- `ekaci job <file>` / `ekaci build` -- ask the server to evaluate a job file or build a drv (socket)
+- `ekaci drv info` (socket) / `ekaci drv deps` (HTTP) -- derivation details and dependency trees
+- `ekaci log <drv>` -- show a build log (HTTP)
+- `ekaci check run` -- run repository checks locally in the sandbox
+- `ekaci channel status` -- release channel promotion history (socket)
+- `ekaci resync-checks <sha>` -- re-sync check-run states to GitHub (socket)
+- `ekaci generate-search-index <flake-ref>` -- build a search database locally
 
 ## Quick Start
 
 ### Prerequisites
 
 - Nix package manager
-- A forge account with admin access (GitHub, GitLab, or Gitea)
+- A GitHub organization or account with admin access
 - Publicly accessible server (for webhooks)
 
-### 1. Create a Forge App
+### 1. Create a GitHub App
 
-For GitHub, follow the [GitHub App setup guide](docs/github-app-setup.md).
+Follow the [GitHub App setup guide](docs/github-app-setup.md). Note the App ID, download the
+private key and choose a webhook secret.
 
 ### 2. Configure the Server
 
-Create `~/.config/ekaci/ekaci.toml`:
+Create `/etc/eka-ci/github-app.json` (mode 600) containing `GITHUB_APP_ID` and
+`GITHUB_APP_PRIVATE_KEY` (see the setup guide), then create `~/.config/ekaci/ekaci.toml`:
 
 ```toml
+# PR builds require an approved author by default; admins are always approved.
+[[admins]]
+username = "octocat"
+github_id = 583231   # gh api users/octocat -q .id
+
 [[github_apps]]
 id = "main"
 credentials = { file = { path = "/etc/eka-ci/github-app.json" } }
@@ -182,31 +196,33 @@ Add `.ekaci/config.json` to your repository:
 
 ```bash
 nix build
-./result/bin/eka-ci-server
+export GITHUB_WEBHOOK_SECRET=the-secret-you-set-on-the-github-app
+./result/bin/eka_ci_server
 ```
 
-Or deploy with the NixOS module -- see [docs/nixos-module.md](docs/nixos-module.md).
+The server listens on `127.0.0.1:3030`; put a TLS reverse proxy in front of it and point the
+GitHub App webhook at `https://<host>/github/webhook`. Or deploy with the NixOS module -- see
+[docs/nixos-module.md](docs/nixos-module.md).
 
 ## Documentation
 
 - [Server Configuration](docs/server-configuration.md) -- full `ekaci.toml` reference
 - [NixOS Module](docs/nixos-module.md) -- NixOS deployment with systemd hardening
 - [GitHub App Setup](docs/github-app-setup.md) -- creating and configuring GitHub Apps
-- [Cache Configuration](docs/configure-caches.md) -- binary cache setup and credentials
+- [Cache Configuration](docs/configure-caches.md) -- binary cache setup, credentials and push hooks
 - [Architecture](docs/architecture.md) -- service design and message flow
 - [Change Summaries](docs/change-summaries.md) -- operational runbook for PR summaries
 - [LRU Cache Tuning](docs/lru-cache-tuning.md) -- graph cache sizing and monitoring
-- [Post-Build Hooks](docs/post-build-hooks.md) -- hook system details
 - [Design](DESIGN.md) -- high-level design philosophy
 
 ## Support
 
 - **Issues**: https://github.com/ekala-project/eka-ci/issues
-- **Discussions**: https://github.com/ekala-project/eka-ci/discussions
 
 ## License
 
-[License information to be added]
+EkaCI is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE)
+(AGPL-3.0-or-later).
 
 ## Credits
 

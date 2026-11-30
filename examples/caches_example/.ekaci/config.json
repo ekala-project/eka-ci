@@ -1,0 +1,9 @@
+{
+  "jobs": {
+    "hello": {
+      "file": "/default.nix",
+      "allow_eval_failures": false,
+      "caches": ["production-s3", "public-cachix"]
+    }
+  }
+}

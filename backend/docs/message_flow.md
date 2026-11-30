@@ -15,19 +15,25 @@ EKA-CI uses an **actor-based message passing architecture** where services commu
 
 | Service | Location | Role | Input Messages | Outputs |
 |---------|----------|------|----------------|---------|
-| **WebService** | `backend/server/src/web.rs` | HTTP API & webhook receiver | HTTP requests, webhooks | GitTask, GitHubTask |
+| **WebService** | `backend/server/src/web/mod.rs` | HTTP API & webhook receiver | HTTP requests, webhooks | GitTask, GitHubTask |
 | **GitService** | `backend/server/src/git/mod.rs` | Git operations coordinator | GitTask | RepoTask |
-| **RepoReader** | `backend/server/src/ci/mod.rs` | CI config parser | RepoTask | EvalTask, CheckTask, GitHubTask |
+| **RepoReader** | `backend/server/src/ci/mod.rs` | CI config parser | RepoTask | EvalTask, CheckTask, SkillTask, GitHubTask |
 | **EvalService** | `backend/server/src/nix/mod.rs` | Nix evaluation executor | EvalTask | GraphCommand, IngressTask, GitHubTask |
 | **IngressService** | `backend/server/src/scheduler/ingress.rs` | Build request filter | IngressTask | BuildRequest, RecorderTask |
 | **BuildQueue** | `backend/server/src/scheduler/build/` | Build executor | BuildRequest | RecorderTask |
-| **RecorderService** | `backend/server/src/scheduler/recorder.rs` | Build result recorder | RecorderTask | BuildabilityQueue, IngressTask, GitHubTask, HookTask |
-| **GraphService** | `backend/server/src/graph/` | Dependency graph (in-memory) | GraphCommand | Responses via oneshot |
+| **RecorderService** | `backend/server/src/scheduler/recorder/mod.rs` | Build result recorder | RecorderTask | BuildabilityQueue, IngressTask, GitHubTask, HookTask, ChannelTask |
+| **GraphService** | `backend/graph/` (crate) | Dependency graph (in-memory) | GraphCommand | Responses via oneshot |
 | **GitHubService** | `backend/server/src/github/` | GitHub operations | GitHubTask | GitHub API calls |
 | **ChecksExecutor** | `backend/server/src/services/checks.rs` | Custom check runner | CheckTask | GitHubTask |
 | **HookExecutor** | `backend/server/src/hooks/` | Post-build hooks | HookTask | External cache APIs |
+| **SkillsExecutor** | `backend/server/src/services/skills.rs` | AI review skills (only with models configured) | SkillTask | GitHubTask |
+| **EvalReconciler** | `backend/server/src/github/reconciler/` | Level-triggered backstop | Timer (5 min) | GitTask, ChannelTask |
+| **ChannelService** | `backend/server/src/channels/` | Release-channel promotion (GitHub only) | ChannelTask | GitHubTask, SearchIndexTask |
+| **SearchIndexService** | `backend/server/src/search_index/` | Search DB generation (optional) | SearchIndexTask | Upload to S3/local path |
+| **WebSocketService** | `backend/server/src/services/websocket.rs` | Live events for `/v1/ws/builds` | broadcast `ServerEvent` | WebSocket clients |
+| **UnixService** | `backend/server/src/client.rs` | `ekaci` CLI socket | CLI requests | GitTask, RepoTask, EvalTask, IngressTask |
 
-> **Note:** GitLab and Gitea services follow the same pattern as GitHubService but are less mature.
+> **Note:** GitLab and Gitea services (`GitLabTask`, `GiteaTask`) follow the same pattern as GitHubService but are **experimental**: webhooks are accepted and MR/PR rows stored, but builds, statuses and change summaries do not work end to end yet.
 
 ## Message Types
 
@@ -38,12 +44,16 @@ EKA-CI uses an **actor-based message passing architecture** where services commu
 | **IngressTask** | Scheduler entry point | `EvalRequest`, `CheckBuildable`, `CheckSubstitution`, `RebuildFailed` |
 | **BuildRequest** | Ready-to-build derivation | Wraps `Drv` with satisfied dependencies |
 | **RecorderTask** | Build completion | Contains `derivation` + `result` (Success/Failure) |
-| **GitHubTask** | GitHub operations | `CreateCIGate`, `UpdateBuildStatus`, `CompleteCIGate`, ~30 variants |
-| **EvalTask** | Nix evaluation trigger | `Job`, `GithubJobPR`, `TraverseDrv` |
-| **GitTask** | Repository operations | `Checkout`, `GitHubCheckout` |
+| **GitHubTask** | GitHub operations | `CreateCIConfigureGate`, `CompleteCIConfigureGate`, `CreateCIEvalJob`, `CompleteCIEvalJob`, `CreateJobSet`, `UpdateBuildStatus`, `ReportBuildSuccess`, ~30 variants |
+| **EvalTask** | Nix evaluation trigger | `Job`, `GithubJobPR`, `TraverseDrv`, `PassthruTests` |
+| **GitTask** | Repository operations | `Checkout`, `GitHubCheckout`, `ChannelCheckout` |
 | **RepoTask** | CI config discovery | `Read`, `ReadGitHub` |
 | **CheckTask** | Custom check execution | Contains check config + shell command |
-| **GraphCommand** | Graph operations | `UpdateState`, `InsertDrvs`, `PropagateFailure`, `ClearFailure` |
+| **GraphCommand** | Graph operations | `UpdateState`, `InsertDrvs`, `PropagateFailure`, `ClearFailure`, `ReverseReachableFromSet`, … |
+| **SkillTask** | AI skill execution | Contains skill config + PR context |
+| **HookTask** | Post-build hook execution | Cache push for a built drv |
+| **ChannelTask** | Release channels | `EvaluatePush`, `JobsetComplete`, `Reconcile` |
+| **SearchIndexTask** | Search DB generation | `GenerateIndexes` |
 
 ### IngressTask Details
 
@@ -79,11 +89,13 @@ re-checked (spec: `crash_recovery`, `inv_buildable_check_pending`).
 pub enum DrvBuildState {
     Queued,                    // Initial state from eval
     Buildable,                 // All dependencies satisfied
+    FailedRetry,               // First failure/retryable interrupt, will retry once
     Building,                  // Build in progress
     Completed(Success/Failure),// Terminal state
-    FailedRetry,              // First failure, will retry once
-    TransitiveFailure,        // Blocked by failed dependency
-    Interrupted,              // Build cancelled
+    Interrupted(kind),         // OutOfMemory | Timeout | Cancelled | ProcessDeath | SchedulerDeath
+    TransitiveFailure,         // Blocked by failed dependency
+    Blocked,                   // Defined but not currently set by any code path
+    UnsatisfiableRequirements, // No builder offers the required system features
 }
 ```
 
@@ -92,11 +104,13 @@ pub enum DrvBuildState {
 Queued → Buildable         (all deps satisfied)
 Buildable → Building       (assigned to builder)
 Building → Completed       (build finishes)
-Building → FailedRetry     (first failure)
+Building → FailedRetry     (first failure, or OOM/Timeout/ProcessDeath)
 FailedRetry → Building     (immediate retry)
 FailedRetry → Completed    (second failure, permanent)
+Building → Interrupted     (Cancelled/SchedulerDeath; dependents → TransitiveFailure)
 Queued → TransitiveFailure (dependency failed)
 TransitiveFailure → Queued (dependency fixed)
+Queued → UnsatisfiableRequirements (no capable builder)
 ```
 
 ## Event Flows
@@ -111,7 +125,7 @@ TransitiveFailure → Queued (dependency fixed)
        │
        ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ WebService (backend/server/src/github/webhook/mod.rs)      │
+│ WebService → github/webhook/ (pull_requests.rs)            │
 │ - Validate signature                                        │
 │ - Check permissions & user approval                         │
 │ - Store PR metadata in database                             │
@@ -143,22 +157,23 @@ TransitiveFailure → Queued (dependency fixed)
 ┌──────────────┐                    ┌─────────────┐  ┌────────────────┐
 │ GitHubService│                    │ EvalService │  │ ChecksExecutor │
 │ Create:      │                    │ (for jobs)  │  │ (for checks)   │
-│ "configure"  │                    └──────┬──────┘  └────────┬───────┘
-│ check run    │                           │                   │
+│ "EkaCI:      │                    └──────┬──────┘  └────────┬───────┘
+│  Configure"  │                           │                   │
 └──────────────┘                           │                   │
        │                                   │                   │
-       │ GitHubTask::CompleteCIConfigGate  │                   │
+       │ GitHubTask::CompleteCIConfigureGate                   │
        │                                   │                   │
        │                                   ▼                   │
        │         See "Nix Evaluation Flow" below              │
+       │         (eval gate completes right after eval)       │
        │                                   │                   │
        │                              Builds execute           │
        │                                   │                   │
        │                                   ▼                   ▼
        │         ┌───────────────────────────────────────────────┐
-       │         │ All jobs & checks complete                    │
-       │         │ GitHubTask::CompleteCIEvalJob                 │
-       │         │ → Mark "eval / {job}" as success/failure      │
+       │         │ All jobs of the jobset terminal (recorder)    │
+       │         │ ChannelTask::JobsetComplete                   │
+       │         │ (checks report via CheckComplete/CheckFailed) │
        │         └───────────────┬───────────────────────────────┘
        │                         │
        │                         ▼
@@ -379,7 +394,7 @@ RecorderTask { derivation, result }
        │
        ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ RecorderService (backend/server/src/scheduler/recorder.rs)  │
+│ RecorderService (backend/server/src/scheduler/recorder/)    │
 │ Step 1: Update database & graph state                       │
 │   - Persist build result to Drv table                       │
 │   - Update GraphService in-memory state                     │
@@ -434,9 +449,9 @@ RecorderTask { derivation, result }
 ┌─────────────────────────────────────────────────────────────┐
 │ Check jobset completion                                     │
 │   If all jobs in jobset are terminal:                       │
-│     - Determine overall conclusion                          │
-│     - GitHubTask::CompleteCIEvalJob                         │
-│     - Check auto-merge eligibility (if enabled)             │
+│     - ChannelTask::JobsetComplete (release channels)        │
+│     - No new/changed failures: GitHubTask::CheckAutoMerge   │
+│   (The eval gate was already completed by EvalService.)     │
 └──────┬──────────────────────────────────────────────────────┘
        │ (success: local build, or cache hit of a job)
        ▼
@@ -483,9 +498,9 @@ CheckTask { check_name, owner, repo, sha, config }
 ┌─────────────────────────────────────────────────────────────┐
 │ ChecksExecutor (backend/server/src/services/checks.rs)      │
 │ - Clone repo to temp directory                              │
-│ - Execute shell command (from .ekaci/config.json)           │
-│   - Optional: run in nix-shell                              │
-│   - Optional: allow network access                          │
+│ - Execute command in the check sandbox (bwrap + landlock)   │
+│   - Environment captured from the dev shell                 │
+│   - Optional: filtered network access (allow_network)       │
 │ - Capture stdout/stderr, exit code, duration                │
 └──────┬──────────────────────────────────────────────────────┘
        │
@@ -511,12 +526,14 @@ GitHubTask::CheckComplete  GitHubTask::CheckFailed            │
 
 | Gate Name | Created When | Purpose | Completion Trigger |
 |-----------|--------------|---------|-------------------|
-| `eka-ci / configure` | RepoReader starts | Show config parsing | All jobs/checks dispatched |
-| `eka-ci / eval / {job}` | Eval starts | Show evaluation status | iets eval-jobs completes |
-| `{attr} / New\|Changed ({job})` | Per-drv after eval | Show individual build | Build completes or cache hit |
-| `{check_name}` | Custom check discovered | Show check execution | Check command finishes |
-| `eka-ci / approval-required` | User not approved | Block CI until approval | Manual admin approval |
-| `eka-ci / change-summary` | Changes computed | Show dependency/size changes | Immediately (informational) |
+| `EkaCI: Configure` | RepoReader starts | Show config parsing | All jobs/checks dispatched |
+| `EkaCI: Evaluate Job ({job})` | Eval starts | Show evaluation status | iets eval-jobs completes |
+| `{attr} / New\|Changed ({job})` | Per-drv (or coalesced prefix group) after eval; eagerly below 500 gates, otherwise only on failure | Show individual build | Build completes or cache hit |
+| `EkaCI: Check ({check_name})` | Custom check discovered | Show check execution | Check command finishes |
+| `EkaCI: Approval Required (User: @{user})` | User not approved | Block CI until approval | Manual admin approval |
+| `EkaCI: Dependency Changes` | Dependency diff computed | Show dependency changes | Immediately (informational) |
+| `EkaCI: Change Summary` | Changes computed | Show package/rebuild changes | Immediately (informational) |
+| `release/{channel}` | Channel evaluation | Promotion status | Promoted / Blocked / PushFailed / Skipped |
 
 ### Gate State Machine
 
@@ -572,13 +589,13 @@ UpdateState { drv_id, new_state }
 PropagateFailure { failed_drv }
   - BFS traversal of dependents
   - Mark reachable nodes as TransitiveFailure
-  - Record relationships in DB (DrvTransitiveFailures table)
+  - Record relationships in DB (TransitiveFailure table)
 
 ClearFailure { formerly_failed }
   - Query DB for blocked drvs
   - Check if all their deps are now successful
   - If yes, transition back to Queued
-  - Delete from DrvTransitiveFailures
+  - Delete from TransitiveFailure
 
 GetBuildableDrvs { }
   - Return all drvs in Buildable state
@@ -592,7 +609,7 @@ ReverseReachableFromSet { seeds }
 ### Failure Propagation Algorithm
 
 ```
-When drv X fails (FailedRetry → Completed(Failure)):
+When drv X fails permanently (FailedRetry → Completed(Failure), or a non-retryable Interrupted):
 
 1. GraphService::PropagateFailure(X)
 2. Perform BFS traversal: X → dependents → transitive dependents
@@ -601,7 +618,7 @@ When drv X fails (FailedRetry → Completed(Failure)):
        Y.state ← TransitiveFailure
 4. Return set of blocked drvs
 5. RecorderService persists:
-     INSERT INTO DrvTransitiveFailures (failed_drv, blocked_drv)
+     INSERT INTO TransitiveFailure (failed_drv, drv_referrer)
 ```
 
 ### Success Propagation Algorithm
@@ -610,12 +627,12 @@ When drv X fails (FailedRetry → Completed(Failure)):
 When drv X succeeds (any → Completed(Success)):
 
 1. GraphService::ClearFailure(X)
-2. Query: SELECT blocked_drv FROM DrvTransitiveFailures WHERE failed_drv = X
+2. Query: SELECT drv_referrer FROM TransitiveFailure WHERE failed_drv = X
 3. For each blocked drv Y:
      If ALL of Y's deps are Completed(Success):
        Y.state ← Queued
        BuildabilityQueue::push(Y)
-4. DELETE FROM DrvTransitiveFailures WHERE failed_drv = X
+4. DELETE FROM TransitiveFailure WHERE failed_drv = X
 ```
 
 ## Message Flow Patterns
@@ -661,7 +678,7 @@ RecorderTask
 
 ### Current Gaps
 
-1. **GitLab/Gitea Support** - Webhook handlers are less mature than GitHub. Gate creation and check run logic is GitHub-centric.
+1. **GitLab/Gitea Support** - Experimental: webhooks are accepted, but builds, statuses and change summaries do not work end to end. Gate creation and check run logic is GitHub-centric.
 
 2. **No Central State Validation** - State transitions are scattered across services. Consider adding a `StateValidator` to enforce legal transitions and catch bugs.
 
@@ -702,10 +719,10 @@ RecorderTask
 
 ### Code References for Deep Dives
 
-- Webhook handling: `backend/server/src/github/webhook/mod.rs::handle_github_pr()`
+- Webhook handling: `backend/server/src/github/webhook/pull_requests.rs::handle_github_pr()`
 - Build execution: `backend/server/src/scheduler/build/builder_thread.rs`
-- State propagation: `backend/server/src/scheduler/recorder.rs::handle_recorder_request()`
-- Graph operations: `backend/server/src/graph/mod.rs`
+- State propagation: `backend/server/src/scheduler/recorder/request_handler.rs::handle_recorder_request()`
+- Graph operations: `backend/graph/src/service/` (crate `graph`)
 - CI config parsing: `backend/server/src/ci/mod.rs::process_github_repo_config()`
 - Eval orchestration: `backend/server/src/nix/mod.rs::handle_task()`
 

@@ -1,120 +1,161 @@
 # Server Configuration
 
-The server is configured via a single TOML file, by default at
-`~/.config/ekaci/ekaci.toml`. This page covers the most common settings; for credential
-sources see [GitHub App Setup](./github-app-setup.md) and
-[Configuring Caches](./configure-caches.md).
+The server is configured with a single TOML file, by default
+`~/.config/ekaci/ekaci.toml` (`$XDG_CONFIG_HOME/ekaci/ekaci.toml`). Use `--config-file` or
+`EKA_CI_CONFIG_FILE` to point elsewhere. Unknown keys are ignored silently, so check
+spelling and table placement carefully.
+
+The parser follows TOML 1.0: an inline table (`{ ... }`) must stay on one line. For longer
+values use a sub-table such as `[github_apps.credentials.vault]`. Keys written after a
+`[table]` header belong to that table, so put top-level keys such as `db_path` **before**
+the first header.
 
 ## Minimal example
 
 ```toml
+[[admins]]
+username  = "octocat"
+github_id = 583231
+
 [[github_apps]]
 id = "main"
 credentials = { file = { path = "/etc/eka-ci/github-app.json" } }
 ```
 
+Start it with the webhook secret in the environment (or set `[security] webhook_secret`):
+
+```bash
+GITHUB_WEBHOOK_SECRET=... eka_ci_server
+```
+
 ## Full example
 
 ```toml
-# Web server
+# Top-level keys first: everything after a [table] header belongs to that table.
+db_path  = "/var/lib/eka-ci/sqlite.db"
+logs_dir = "/var/lib/eka-ci/build-logs"
+
+build_no_output_timeout_seconds = 1200    # 20 minutes
+build_max_duration_seconds      = 14400   # 4 hours
+graph_lru_capacity              = 100000  # see lru-cache-tuning.md
+require_approval                = true    # only approved authors trigger PR builds
+merge_queue_require_approval    = false
+default_merge_method            = "squash"
+
 [web]
 address = "127.0.0.1"
 port = 3030
+allowed_origins = ["https://dashboard.example.com"]
 
-# State paths
-db_path  = "/var/lib/ekaci/sqlite.db"
-logs_dir = "/var/log/ekaci"
+[unix]
+socket_path = "/run/eka-ci/ekaci.socket"
 
-# Build behaviour
-build_no_output_timeout_seconds = 1200   # 20 minutes
-graph_lru_capacity              = 100000 # see lru-cache-tuning.md
-require_approval                = false  # require approval for external PRs
-
-# Users who are always admins (see `[[admins]]` below)
 [[admins]]
 username  = "octocat"
 github_id = 583231
 
-# OAuth (optional, for the web UI)
+# OAuth login for the web UI (secrets better supplied via env vars)
 [oauth]
-client_id     = "github-oauth-client-id"
-client_secret = "github-oauth-client-secret"
-redirect_url  = "https://your-server.com/github/auth/callback"
-jwt_secret    = "your-jwt-secret"
+client_id    = "github-oauth-client-id"
+redirect_url = "https://ci.example.com/github/auth/callback"
 
-# Security
 [security]
 max_hook_timeout_seconds = 300
 audit_hooks              = true
+# webhook_secret is better supplied via GITHUB_WEBHOOK_SECRET
 
-# Evaluation sandbox
 [eval]
-timeout_secs    = 1800    # kill iets eval-jobs after 30 minutes
-memory_limit_mb = 8192    # recycle iets workers above this RSS
-provenance      = false   # add source position to eval output
+timeout_secs    = 1800
+memory_limit_mb = 8192
+provenance      = false
 
-# Network policy for every sandbox with network access
 [sandbox]
 network_allow = ["10.20.0.5/32"]   # e.g. an internal binary cache
 network_deny  = []
 
-# Repository checks (.ekaci/config.json "checks")
 [checks]
 timeout_secs    = 1800
 memory_limit_mb = 8192
 
-# GitHub App credentials
 [[github_apps]]
 id = "production"
-credentials = { vault = {
-    address     = "https://vault.example.com:8200",
-    secret_path = "eka-ci/github-app",
-    token_env   = "VAULT_TOKEN"
-} }
+
+[github_apps.credentials.vault]
+address     = "https://vault.example.com:8200"
+secret_path = "eka-ci/github-app"
+token_env   = "VAULT_TOKEN"
 
 [github_apps.permissions]
 allow_all     = false
 allowed_repos = ["myorg/*"]
 
-# Binary caches
 [[caches]]
-id           = "s3-cache"
-cache_type   = "nix-copy"
-destination  = "s3://bucket/path"
-credentials  = { aws-secrets-manager = {
-    secret_name = "eka-ci/s3-credentials",
-    region      = "us-east-1"
-} }
+id          = "s3-cache"
+cache_type  = "nix-copy"
+destination = "s3://bucket/path"
+
+[caches.credentials.aws-secrets-manager]
+secret_name = "eka-ci/s3-credentials"
+region      = "us-east-1"
 
 [caches.permissions]
-allow_all       = false
-allowed_repos   = ["myorg/production-*"]
+allow_all        = false
+allowed_repos    = ["myorg/production"]
 allowed_branches = ["main"]
+
+[mcp]
+enabled = true
 ```
 
-## Key settings
+## Top-level keys
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `db_path` | `$XDG_DATA_HOME/ekaci/sqlite.db` | SQLite database. |
+| `logs_dir` | `$XDG_DATA_HOME/ekaci/build-logs` | Build and hook logs. |
+| `require_approval` | `true` | Only build PRs whose author is on the approved-users list, which always includes `[[admins]]`. The server warns at startup if this is on and no admins are configured. |
+| `merge_queue_require_approval` | `false` | The same check for merge-queue entries (matched by commit author name). |
+| `build_no_output_timeout_seconds` | `1200` | Kill a build that prints nothing for this long (clamped to 30–86400). |
+| `build_max_duration_seconds` | `14400` | Absolute wall-clock cap per build (clamped to 60–604800). |
+| `graph_lru_capacity` | `100000` | Nodes in the in-memory derivation graph; see [LRU Cache Tuning](./lru-cache-tuning.md). |
+| `default_merge_method` | `"squash"` | Method used by `@eka-ci merge` without an argument: `merge`, `squash` or `rebase`. |
+
+Remote builders are read from `/etc/nix/machines` (the standard Nix machines file), not from
+`ekaci.toml`.
+
+## Sections
 
 ### `[web]`
 
-The HTTP API and Prometheus `/metrics` endpoint bind to `address:port`. For production
-deployments behind a reverse proxy, bind to `127.0.0.1` and let the proxy terminate TLS.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `address` | `127.0.0.1` | IPv4 bind address for the HTTP server (API under `/v1`, webhooks under `/github`, `/gitlab`, `/gitea`, web UI at `/`). |
+| `port` | `3030` | TCP port. |
+| `static_dir` | `$XDG_DATA_HOME/ekaci/static` | Web UI files. The package ships them in `share/eka-ci/static`. `bundle_path` is a deprecated alias. |
+| `allowed_origins` | `[]` | CORS allow-list of exact `http(s)://host[:port]` origins; `*` is rejected. Empty means same-origin only. |
 
-### `graph_lru_capacity`
+For production, bind to `127.0.0.1` and let a reverse proxy terminate TLS. Prometheus
+metrics are served at `/v1/metrics` and require an admin login.
 
-Capacity of the in-memory derivation graph cache. Larger repositories need a larger cache;
-see [LRU Cache Tuning](./lru-cache-tuning.md) for sizing guidance.
+### `[unix]`
 
-### `build_no_output_timeout_seconds`
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `socket_path` | `$XDG_RUNTIME_DIR/ekaci/ekaci.socket` | Socket used by the `ekaci` CLI. |
 
-A build is considered hung if it produces no output for this many seconds. The default of
-20 minutes is appropriate for most Nixpkgs-style packages; bump it for repos with very slow
-fixed-output derivations.
+### `[oauth]`
 
-### `require_approval`
+GitHub OAuth login for the web UI. Optional: without it, nobody can log in, so admin-only
+API endpoints (including `/v1/metrics`) are unusable.
 
-When `true`, builds for pull requests from external (non-collaborator) authors are queued
-but not executed until a maintainer approves. The approval workflow is partially
-implemented — see the project README for current status.
+| Key | Env override | Default | Meaning |
+| --- | --- | --- | --- |
+| `client_id` | `GITHUB_OAUTH_CLIENT_ID` | none | OAuth client ID. |
+| `client_secret` | `GITHUB_OAUTH_CLIENT_SECRET` | none | OAuth client secret. |
+| `redirect_url` | `GITHUB_OAUTH_REDIRECT_URL` | `http://{address}:{port}/github/auth/callback` | Must match the callback URL registered on GitHub. |
+| `jwt_secret` | `JWT_SECRET` | random per start | Signs session tokens (valid 7 days). Without it, sessions end at every restart. |
+
+The environment variable wins over the file.
 
 ### `[[admins]]`
 
@@ -133,8 +174,13 @@ or a server restart; remove them from the config instead.
 
 ### `[security]`
 
-`max_hook_timeout_seconds` caps the wall-clock time of any post-build hook.
-`audit_hooks` enables structured audit log records every time a hook runs.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `webhook_secret` | none | Shared secret for webhook verification on all forges (GitHub/Gitea HMAC-SHA256, GitLab `X-Gitlab-Token`). `GITHUB_WEBHOOK_SECRET` overrides it. **The server refuses to start without one** unless `allow_insecure_webhooks` is set. |
+| `allow_insecure_webhooks` | `false` | Accept unsigned webhooks when no secret is set. Local development only. Env: `EKACI_ALLOW_INSECURE_WEBHOOKS=1`. |
+| `allow_private_cache_hosts` | `false` | Allow `[[caches]]` destinations on private, loopback or link-local hosts (otherwise rejected at startup as SSRF). Env: `EKACI_ALLOW_PRIVATE_CACHE_HOSTS=1`. |
+| `max_hook_timeout_seconds` | `300` | Wall-clock cap for each cache-push hook (clamped to 1–86400). |
+| `audit_hooks` | `true` | Emit structured audit log records for every hook run. |
 
 ### `[eval]`
 
@@ -143,7 +189,7 @@ garbage-collected `.drv` files) executes inside an evaluation sandbox, because t
 comes from untrusted pull requests. One evaluation is not covered yet: listing a flake's
 `checks`/`packages` (`nix eval` of the pull request's flake, used when those flake outputs
 are enabled) still runs directly on the server, with its network and environment and no
-limits; it is slated for removal in a later change.
+limits.
 
 - **bubblewrap** (`bwrap --unshare-all --clearenv --die-with-parent --new-session`): the
   process sees no inherited environment variables (only `PATH`,
@@ -248,27 +294,142 @@ so it runs in the sandbox as well, with a filtered network and the `[eval]` limi
 Both limits apply per process (`RLIMIT_AS`); a check that forks many processes can use more
 memory in total. Run the server under a systemd `MemoryMax=` to cap the whole service.
 
-## Credentials
 
-All credential blocks (GitHub Apps, caches, OAuth) use a tagged enum:
+### `[[github_apps]]`
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `id` | yes | Identifier for logs and permission lookups. |
+| `credentials` | yes | A credential source (below) that yields `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. |
+| `permissions` | no | Repository/branch restrictions (below). |
+
+At least one entry is needed: PRs and merge groups are only processed when some configured
+app's `permissions` allow the repository and base branch. Several entries are
+*experimental*: every entry's permissions are checked, but credentials come only from the
+first one. See [GitHub App Setup](./github-app-setup.md).
+
+### `[[caches]]`
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `id` | yes | Referenced from a job's `caches` list in `.ekaci/config.json`. |
+| `cache_type` | yes | `nix-copy`, `cachix` or `attic`. |
+| `destination` | yes | `s3://`, `https://`, `http://`, `ssh://` or `ssh-ng://` URL; a bare cache name only for `cachix`. |
+| `credentials` | yes | A credential source (below); its values are passed to the push command as environment variables. |
+| `permissions` | no | Repository/branch restrictions (below). |
+
+See [Configuring Caches](./configure-caches.md).
+
+### `[[gitea_instances]]` / `[[gitlab_instances]]` (experimental)
+
+| Key | Meaning |
+| --- | --- |
+| `domain` | Host name without scheme, e.g. `gitea.example.com`. |
+| `token` | API token (required in the file). |
+
+Alternatively, set `GITEA_TOKEN` + `GITEA_DOMAIN` or `GITLAB_TOKEN` + `GITLAB_DOMAIN` to add a
+single instance. Webhooks (`/gitea/webhook`, `/gitlab/webhook`) are accepted and pull/merge
+requests are recorded, but no builds, statuses or change summaries are produced yet.
+
+### `[channels.<key>]`
+
+Release channels: when every `required` job succeeds at a commit pushed to `tracking_branch`,
+fast-forward `target_branch` to it. GitHub only. The GitHub App needs Contents write access
+and the Push event.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `forge` | (required) | `"github"`. |
+| `owner`, `repo` | (required) | Repository. |
+| `name` | (required) | Channel name, shown as the `release/<name>` check run; no `/`. |
+| `tracking_branch` | (required) | Branch to watch. |
+| `target_branch` | (required) | Branch to fast-forward; must differ from `tracking_branch` and must not be another channel's tracking branch. |
+| `required` | `[]` | Job names that must succeed. |
+| `packages` | `[]` | Job names that must finish (any outcome) before promotion. |
+| `dry_run` | `false` | Log the promotion instead of pushing. |
 
 ```toml
-credentials = { env  = { vars = ["..."] } }
-credentials = { file = { path = "/etc/..." } }
-credentials = { vault = { address = "...", secret_path = "...", token_env = "..." } }
-credentials = { aws-secrets-manager = { secret_name = "...", region = "..." } }
-credentials = { systemd = { credential_id = "..." } }
-credentials = { instance-metadata = { provider = "aws" } }
-credentials = { aws-profile = { profile = "..." } }
-credentials = { github-app-key = { app_id = "main" } }
+[channels.unstable]
+forge = "github"
+owner = "myorg"
+repo = "packages"
+name = "unstable"
+tracking_branch = "master"
+target_branch = "nixpkgs-unstable"
+required = ["coreutils", "bash"]
 ```
 
-Each source is documented in [GitHub App Setup](./github-app-setup.md) and
-[Configuring Caches](./configure-caches.md).
+### `[search_index]`
+
+Generates `search.db.zst` (SQLite FTS5: packages and files) after a channel promotion.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | Set `false` to keep the section but disable generation. |
+| `destination` | (required) | `s3://bucket/prefix` (uploaded with `aws s3 cp`) or a local directory. |
+| `public_url` | none | Base URL where the files are served; advertised by `GET /v1/search-index`. |
+| `credentials` | `"none"` | Credential source for the upload. |
+| `channels` | `[]` | Channel IDs (`github/<owner>/<repo>/<name>`) to index; empty means all. |
+
+The `options` table in the database is *planned* and currently always empty.
+
+### `[[models]]`
+
+AI models that skill gates in `.ekaci/config.json` refer to by `id`. Keys stay server-side.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `id` | (required) | Referenced by skills. |
+| `provider` | (required) | `anthropic`, `openai` or `openai_compatible`. |
+| `model` | (required) | Model name sent to the provider. |
+| `default` | `false` | Default model for skills that omit `model` (else the first entry). |
+| `base_url` | none | Required for `openai_compatible`. |
+| `credentials` | `"none"` | Credential source; its first value is used as the API key, so use one with a single value, e.g. `{ env = { vars = ["ANTHROPIC_API_KEY"] } }`. |
+| `max_tokens` | provider default | Response token limit. |
+| `temperature` | `0.0` | Between 0.0 and 2.0. |
+
+### `[mcp]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | When the section is present and enabled, serve the MCP endpoint at `/v1/mcp`. |
+
+The MCP endpoint has no authentication and exposes build logs and PR state. Do not expose it
+on a public address.
+
+## Credentials
+
+Every `credentials` key (GitHub Apps, caches, search index, models) takes one credential
+source. Variants with fields are one-key tables; `instance-metadata` and `none` are plain
+strings:
+
+```toml
+# Pick one per entry:
+credentials = { env = { vars = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] } }
+credentials = { file = { path = "/etc/eka-ci/creds.json" } }          # JSON object or KEY=VALUE lines
+credentials = { aws-profile = { profile = "production" } }           # ~/.aws/credentials
+credentials = { cachix-token = { env_var = "CACHIX_AUTH_TOKEN" } }
+credentials = { aws-secrets-manager = { secret_name = "eka-ci/s3", region = "us-east-1" } }
+credentials = { systemd-credential = { name = "github-app" } }        # $CREDENTIALS_DIRECTORY/<name>
+credentials = { github-app-key-file = { app_id_env = "GITHUB_APP_ID", key_file = "/etc/eka-ci/app.pem" } }
+credentials = "instance-metadata"                                    # AWS EC2 instance role only
+credentials = "none"
+
+[caches.credentials.vault]   # or [github_apps.credentials.vault]
+address     = "https://vault.example.com:8200"
+secret_path = "eka-ci/s3-cache"   # relative to the KV v2 mount named "secret"
+token_env   = "VAULT_TOKEN"       # optional, default VAULT_TOKEN
+namespace   = "prod"              # optional
+```
+
+Vault reads always use the KV v2 mount named `secret`, so `secret_path` must not start with
+`secret/` or `secret/data/`. Details for each source are in
+[GitHub App Setup](./github-app-setup.md) and [Configuring Caches](./configure-caches.md).
+OAuth settings are plain strings, not credential sources.
 
 ## Permissions
 
-Both `[[github_apps]]` and `[[caches]]` accept a `permissions` block:
+Both `[[github_apps]]` and `[[caches]]` accept a `permissions` table:
 
 ```toml
 [caches.permissions]
@@ -277,4 +438,50 @@ allowed_repos    = ["myorg/*"]
 allowed_branches = ["main", "release/*"]
 ```
 
-Glob patterns use `*`-style matching. When `allow_all = true`, the other lists are ignored.
+- `allow_all = true` ignores both lists. It is the default when the `permissions` table is
+  present; without the table, empty lists also mean no restriction.
+- `allowed_repos` matches `owner/repo`; `allowed_branches` matches branch names. An empty list
+  means no restriction on that dimension.
+- Patterns: an exact name, `*` (everything), `prefix/*` or `*/suffix`. The slash is part of the
+  match: `release/*` matches `release/1.0` but not `releasefoo`, and `myorg/*` does not match
+  `myorg-other/repo`. Other wildcard positions are not supported: `myorg/prod-*` is compared literally.
+- For GitHub Apps, the branch is the PR's base branch (or the merge group's base).
+- For caches, a finished build is pushed if **any** evaluation that references the derivation
+  is allowed. Evaluations of a push to a tracked branch and of a PR's base branch record that
+  branch; a PR head evaluation has no branch. So with `allowed_branches` set, derivations that
+  only appear in PR heads are not pushed. With `allowed_branches` empty, PR builds are pushed
+  (subject to `allowed_repos`).
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `EKA_CI_CONFIG_FILE` | Config file path (`--config-file` wins). |
+| `EKA_CI_<KEY>` | Overrides a config key, e.g. `EKA_CI_REQUIRE_APPROVAL=false`; use `__` for nesting (`EKA_CI_WEB__PORT=8080`). |
+| `GITHUB_WEBHOOK_SECRET` | `[security] webhook_secret`. |
+| `EKACI_ALLOW_INSECURE_WEBHOOKS` | `[security] allow_insecure_webhooks` (`1`/`true`/`yes`/`on`). |
+| `EKACI_ALLOW_PRIVATE_CACHE_HOSTS` | `[security] allow_private_cache_hosts`. |
+| `EKACI_WEB_ALLOWED_ORIGINS` | Comma-separated `[web] allowed_origins`. |
+| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `GITHUB_OAUTH_REDIRECT_URL` | `[oauth]` values. |
+| `JWT_SECRET` | `[oauth] jwt_secret`. |
+| `GITEA_TOKEN` + `GITEA_DOMAIN`, `GITLAB_TOKEN` + `GITLAB_DOMAIN` | Add one Gitea/GitLab instance (experimental). |
+| `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` or `GITHUB_APP_PRIVATE_KEY_FILE` | Deprecated fallback used only when no `[[github_apps]]` is configured. Without an app entry no PR is processed, so prefer `[[github_apps]]` with an `env` credential source. |
+| `RUST_LOG` | Log filter, e.g. `info` or `eka_ci_server=debug,info`. |
+
+Credential sources may read further variables (`VAULT_TOKEN`, AWS variables, ...).
+
+## Command-line flags
+
+Flags override the config file.
+
+| Flag | Meaning |
+| --- | --- |
+| `--config-file <path>` | Config file. |
+| `-p, --port <port>` | `[web] port`. |
+| `-a, --addr <ipv4>` | `[web] address`. |
+| `-s, --socket <path>` | `[unix] socket_path`. |
+| `-d, --db-path <path>` | `db_path`. |
+| `-l, --logs-dir <path>` | `logs_dir`. |
+| `--static-dir <path>` | `[web] static_dir`. |
+| `--require-approval <true\|false>` | `require_approval`. |
+| `--merge-queue-require-approval <true\|false>` | `merge_queue_require_approval`. |

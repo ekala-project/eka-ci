@@ -1,5 +1,8 @@
 # EkaCI Design
 
+> This is the original design vision. For how the system works today, see
+> [docs/architecture.md](docs/architecture.md).
+
 The main distinguishing feature of EkaCI will be a global drv status cache which
 will be cheap to query whether a build for a drv has been attempted or queued.
 Since derivation paths are unique, and nix is highly reproducible, we should only
@@ -37,12 +40,15 @@ EkaCI for use with corepkgs is intended to have a very simple workflow:
 - Traverse the drv graph, attempt the builds, and memoize the build results:
   - If a drv dependency has already failed, then all downstream drvs are also considered failures
   - Queue all unattempted drvs into a build queue
-    - Emit a CI "check_run" for each drv which has an associated attr path.
-      - Initially, this should be pending status
+    - Emit CI "check_runs" for new or changed jobs (drvs with an associated attr path).
+      - Jobs sharing a dotted prefix (e.g. `python313Packages.*`) are coalesced into one gate.
+      - For large PRs (500+ gates) only the eval gate is shown up front, and a
+        check_run is created for each failure.
     - If an unattempted drv has all of its dependencies successfully buildling, enqueue the unattempted drv to be built
     - When a build completes:
       - If it failed, then propagate failed build status to all downstream drvs
-        - Because a failure could be transient, we should have the ability to restart a build
+        - Because a failure could be transient, a failed build is retried once automatically
+          and can be rebuilt manually
       - It if was successful, scan all immediate referrers (downstream drvs), and see if all of their dependencies are now building; if they are, then enqueue the drv to be built.
   - When builds reach a successful or failed state, the associated check_run state should be updated with respect to the build status
     - "check_runs" should link back to the build logs for a drv

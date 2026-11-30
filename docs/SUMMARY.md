@@ -21,7 +21,7 @@
 - [Rebuild Detection](./rebuild-detection.md)
 - [Change Summaries](./change-summaries.md)
 - [PR Comment Commands](./pr-commands.md)
-- [Post-Build Hooks](./post-build-hooks.md)
+- [Search Index](./search-index.md)
 
 # Operations
 

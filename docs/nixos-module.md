@@ -18,13 +18,17 @@ typed for validation and auto-generated documentation.
         {
           services.eka-ci = {
             enable = true;
+            # Must contain GITHUB_WEBHOOK_SECRET=... (the server refuses to start without it)
             environmentFile = "/run/secrets/eka-ci.env";
+            # JSON with GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY, see GitHub App Setup
+            credentials.github-app-key = "/run/secrets/github-app.json";
             settings = {
+              # PR builds need an approved author by default; admins are always approved.
+              admins = [{ username = "octocat"; github_id = 583231; }];
               github_apps = [{
                 id = "main";
                 credentials.systemd-credential.name = "github-app-key";
               }];
-              security.allow_insecure_webhooks = false;
             };
           };
         }
@@ -35,7 +39,11 @@ typed for validation and auto-generated documentation.
 ```
 
 The service runs as a systemd `DynamicUser` by default, stores state under
-`/var/lib/eka-ci`, and listens on `127.0.0.1:3030`.
+`/var/lib/eka-ci`, listens on `127.0.0.1:3030` and serves the bundled web UI. Put a TLS
+reverse proxy in front of it (see the [complete example](#complete-example)) and point the
+GitHub App webhook at `https://<host>/github/webhook`.
+
+Check that it is up with `sudo ekaci --socket /run/eka-ci/ekaci/ekaci.socket info`.
 
 ## Top-Level Options
 
@@ -82,7 +90,7 @@ Open `settings.web.port` in the system firewall.
 **Default:** `null`
 
 Path to a file passed to systemd as `EnvironmentFile=`. Use this to provide secrets such
-as `WEBHOOK_SECRET`, `GITHUB_OAUTH_CLIENT_SECRET`, `JWT_SECRET`, `VAULT_TOKEN`,
+as `GITHUB_WEBHOOK_SECRET`, `GITHUB_OAUTH_CLIENT_SECRET`, `JWT_SECRET`, `VAULT_TOKEN`,
 `GITEA_TOKEN`, `GITLAB_TOKEN`, AWS keys, and any environment variables referenced from
 `settings.caches.*.credentials.env.vars`.
 
@@ -90,16 +98,15 @@ The file is read by systemd at start time and never enters the Nix store.
 
 **Example (`/run/secrets/eka-ci.env`):**
 ```bash
-WEBHOOK_SECRET=your-webhook-secret
+GITHUB_WEBHOOK_SECRET=your-webhook-secret
 GITHUB_OAUTH_CLIENT_SECRET=...
 JWT_SECRET=...
 VAULT_TOKEN=s.abc123...
 AWS_ACCESS_KEY_ID=AKIA...
 AWS_SECRET_ACCESS_KEY=...
-# For Gitea integration (single instance)
+# Experimental: one Gitea and/or one GitLab instance
 GITEA_TOKEN=your-gitea-token
 GITEA_DOMAIN=gitea.example.com
-# For GitLab integration (single instance)
 GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxx
 GITLAB_DOMAIN=gitlab.com
 ```
@@ -167,16 +174,19 @@ Directory where build logs are stored. When `null` the server falls back to
 ### `settings.require_approval`
 
 **Type:** `boolean`
-**Default:** `false`
+**Default:** `true`
 
-Require maintainer approval before building PRs from external contributors.
+Only build PRs whose author is on the approved-users list, which always includes
+`settings.admins`. Admins approve further users in the web UI. Set to `false` to build every
+PR (not recommended for public repositories). The server logs a warning at startup if this
+is enabled and no admins are configured.
 
 ### `settings.merge_queue_require_approval`
 
 **Type:** `boolean`
 **Default:** `false`
 
-Require approval before building entries pulled from the GitHub merge queue.
+Require an approved author before building entries pulled from the GitHub merge queue.
 
 ### `settings.admins`
 
@@ -225,7 +235,9 @@ HTTP server settings.
 
 - **`web.address`** (`string`, default `"127.0.0.1"`): IPv4 address the HTTP server binds to.
 - **`web.port`** (`port`, default `3030`): TCP port the HTTP server binds to.
-- **`web.bundle_path`** (`null or path`, default `null`): Optional path to a pre-built web UI bundle.
+- **`web.static_dir`** (`null or path`, default `"${config.services.eka-ci.package}/share/eka-ci/static"`):
+  Directory with the web UI files; the default serves the UI bundled with the package.
+  `bundle_path` is a deprecated alias.
 - **`web.allowed_origins`** (`list of string`, default `[]`): CORS allow-list. Each entry must
   be a fully-qualified `http://` or `https://` origin with no path, query, fragment, or `*`
   wildcard. An empty list rejects all cross-origin requests.
@@ -237,8 +249,8 @@ HTTP server settings.
 Unix domain socket settings used by the CLI client.
 
 - **`unix.socket_path`** (`null or path`, default `null`): Unix domain socket the CLI client
-  connects to. When `null` the server falls back to `$XDG_RUNTIME_DIR/ekaci.socket`, which
-  under this module resolves to `/run/eka-ci/ekaci.socket`.
+  connects to. When `null` the server falls back to `$XDG_RUNTIME_DIR/ekaci/ekaci.socket`,
+  which under this module resolves to `/run/eka-ci/ekaci/ekaci.socket`.
 
 ### `settings.oauth`
 
@@ -271,7 +283,7 @@ Security-related settings.
   every time a hook runs.
 - **`security.webhook_secret`** (`null or string`, default `null`): Webhook HMAC secret
   used for all platforms (GitHub, GitLab, and Gitea). **Avoid setting this in Nix.**
-  Provide `WEBHOOK_SECRET` via `environmentFile`. The server refuses to start if no
+  Provide `GITHUB_WEBHOOK_SECRET` via `environmentFile`. The server refuses to start if no
   webhook secret is available unless `allow_insecure_webhooks` is `true`.
 - **`security.allow_insecure_webhooks`** (`boolean`, default `false`): Allow the server to
   start without a webhook secret. Intended for local development only; never enable in
@@ -390,13 +402,16 @@ settings.caches = [{
 **Type:** `list of submodule`
 **Default:** `[]`
 
-List of GitHub Apps the server authenticates as.
+List of GitHub Apps the server authenticates as. At least one is required: PRs are only
+processed when some app's `permissions` allow the repository and base branch. Configuring
+more than one is *experimental*: all permissions are checked, but credentials come only from
+the first entry.
 
 Each GitHub App entry has the following fields:
 
 - **`id`** (`string`, **required**): GitHub App identifier.
-- **`credentials`** (freeform, **required**): Credential source. See
-  [Credential Sources](#credential-sources) below.
+- **`credentials`** (freeform, **required**): Credential source yielding `GITHUB_APP_ID` and
+  `GITHUB_APP_PRIVATE_KEY`. See [Credential Sources](#credential-sources) below.
 - **`permissions`** (`submodule`, default allows all): Same structure as
   `settings.caches.*.permissions`.
 
@@ -404,7 +419,7 @@ Each GitHub App entry has the following fields:
 ```nix
 settings.github_apps = [{
   id = "main";
-  credentials.file.path = "/run/secrets/github-app.json";
+  credentials.systemd-credential.name = "github-app-key";
   permissions = {
     allow_all = false;
     allowed_repos = [ "myorg/*" ];
@@ -412,84 +427,83 @@ settings.github_apps = [{
 }];
 ```
 
-### `settings.gitea_instances`
+### `settings.gitea_instances` / `settings.gitlab_instances` (experimental)
 
 **Type:** `list of submodule`
 **Default:** `[]`
 
-List of Gitea instances the server integrates with. Each instance requires a domain and
-access token. Supports both Gitea.com and self-hosted instances.
+Gitea and GitLab support is experimental: webhooks (`/gitea/webhook`, `/gitlab/webhook`) are
+accepted and pull/merge requests are recorded, but no builds, statuses or change summaries
+are produced yet.
 
-Each Gitea instance entry has the following fields:
+Each entry has a `domain` (without protocol) and a `token`. The server requires the token
+in the generated config, and `null` values are dropped, so an entry with `token = null`
+stops the server from starting. Since a token set in Nix ends up in the world-readable store,
+the recommended setup is **one instance per forge via `environmentFile`**, without any
+`*_instances` entry:
 
-- **`domain`** (`string`, **required**): Gitea instance domain (without protocol), e.g.,
-  `"gitea.example.com"`.
-- **`token`** (`null or string`, default `null`): Gitea access token. **Avoid setting this
-  in Nix** — use `environmentFile` to supply `GITEA_TOKEN` instead (for single instance
-  setups).
-
-**Example:**
-```nix
-settings.gitea_instances = [
-  {
-    domain = "gitea.example.com";
-    token = null;  # Provided via environmentFile
-  }
-  {
-    domain = "code.company.net";
-    token = null;  # Provided via environmentFile
-  }
-];
-```
-
-For single-instance setups, you can use environment variables:
 ```bash
 # In environmentFile
 GITEA_TOKEN=your-gitea-access-token
 GITEA_DOMAIN=gitea.example.com
-```
-
-### `settings.gitlab_instances`
-
-**Type:** `list of submodule`
-**Default:** `[]`
-
-List of GitLab instances the server integrates with. Each instance requires a domain and
-project access token. Supports both GitLab.com and self-hosted instances.
-
-Each GitLab instance entry has the following fields:
-
-- **`domain`** (`string`, **required**): GitLab instance domain (without protocol), e.g.,
-  `"gitlab.com"` or `"gitlab.example.com"`.
-- **`token`** (`null or string`, default `null`): GitLab project access token (starts with
-  `glpat-`). **Avoid setting this in Nix** — use `environmentFile` to supply
-  `GITLAB_TOKEN` instead (for single instance setups).
-
-**Example:**
-```nix
-settings.gitlab_instances = [
-  {
-    domain = "gitlab.com";
-    token = null;  # Provided via environmentFile
-  }
-  {
-    domain = "gitlab.enterprise.com";
-    token = null;  # Provided via environmentFile
-  }
-];
-```
-
-For single-instance setups, you can use environment variables:
-```bash
-# In environmentFile
 GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxx
 GITLAB_DOMAIN=gitlab.com
 ```
 
+### `settings.channels`
+
+**Type:** `attribute set of submodule`
+**Default:** `{}`
+
+Release channels, keyed by an arbitrary name. When every `required` job succeeds at a commit
+pushed to `tracking_branch`, the server fast-forwards `target_branch` to it. GitHub only; the
+App needs Contents write access and the Push event.
+
+- **`forge`** (`"github"`, default `"github"`)
+- **`owner`**, **`repo`** (`string`, **required**)
+- **`name`** (`string`, **required**): shown as the `release/<name>` check run; no `/`.
+- **`tracking_branch`**, **`target_branch`** (`string`, **required**): must differ, and a
+  target may not be another channel's tracking branch.
+- **`required`** (`list of string`, default `[]`): jobs that must succeed.
+- **`packages`** (`list of string`, default `[]`): jobs that must finish, with any outcome.
+- **`dry_run`** (`boolean`, default `false`): log instead of pushing.
+
+```nix
+settings.channels.unstable = {
+  owner = "myorg";
+  repo = "packages";
+  name = "unstable";
+  tracking_branch = "master";
+  target_branch = "nixpkgs-unstable";
+  required = [ "coreutils" "bash" ];
+};
+```
+
+### `settings.search_index`
+
+**Type:** `null or submodule`
+**Default:** `null`
+
+Generate a `search.db.zst` (SQLite FTS5 with packages and files) after each channel
+promotion. Fields: `enabled` (default `true`), `destination` (`s3://bucket/prefix`, uploaded
+with `aws s3 cp`, or a local directory), `public_url`, `credentials` (default `"none"`) and
+`channels` (channel IDs such as `github/myorg/packages/unstable`; empty means all). The
+options table is *planned* and currently always empty. S3 uploads need the `aws` CLI, which
+the module does not put on the service `PATH`; add it with
+`systemd.services.eka-ci.path = [ pkgs.awscli2 ];`.
+
+### Other settings
+
+Any other `ekaci.toml` key can be set through the freeform `settings`, for example
+`settings.mcp.enabled = true` (unauthenticated MCP endpoint at `/v1/mcp`; keep it off public
+addresses) or `settings.models`. See [Server Configuration](./server-configuration.md) for
+every key.
+
 ## Credential Sources
 
 Both `settings.caches.*.credentials` and `settings.github_apps.*.credentials` accept one of
-ten credential source variants. The field is freeform (not exhaustively typed) so all variants
+ten credential source variants (as do `settings.search_index.credentials` and
+`settings.models.*.credentials`). The field is freeform (not exhaustively typed) so all variants
 serialize correctly. Choose the one that matches your secret-management setup:
 
 ### 1. Environment variables
@@ -530,14 +544,15 @@ The server reads a Cachix auth token from the named environment variable.
 ```nix
 credentials.vault = {
   address = "https://vault.example.com:8200";
-  secret_path = "secret/data/eka-ci/s3-cache";
+  secret_path = "eka-ci/s3-cache";  # relative to the KV v2 mount "secret"
   token_env = "VAULT_TOKEN";  # optional, defaults to "VAULT_TOKEN"
   namespace = "production";    # optional
 };
 ```
 
-The server authenticates to Vault using the token from `token_env` and reads the secret at
-`secret_path`.
+The server authenticates to Vault using the token from `token_env` and reads `secret_path`
+from the KV v2 engine mounted at `secret` (other mounts are not supported), so do not prefix
+it with `secret/data/`.
 
 ### 6. AWS Secrets Manager
 
@@ -557,7 +572,9 @@ authenticate to AWS Secrets Manager and reads the named secret.
 credentials.systemd-credential.name = "github-app-key";
 ```
 
-The server reads the credential from `$CREDENTIALS_DIRECTORY/<name>`. Pair this with the
+The server reads the credential from `$CREDENTIALS_DIRECTORY/<name>`. Use a JSON object to
+provide several values (a GitHub App needs `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`);
+any other content becomes one value named after the credential. Pair this with the
 top-level `services.eka-ci.credentials` option:
 
 ```nix
@@ -570,7 +587,9 @@ services.eka-ci.credentials.github-app-key = "/run/secrets/github-app.json";
 credentials = "instance-metadata";
 ```
 
-The server retrieves credentials from EC2/GCP/Azure instance metadata. No configuration needed.
+The server takes AWS credentials from the AWS SDK's default chain (on EC2, the instance
+role). AWS EC2 only; GCP and Azure are not supported. It yields only AWS keys, so it is
+useful for S3 caches, not for GitHub Apps.
 
 ### 9. GitHub App key file
 
@@ -590,7 +609,7 @@ private key from the file.
 credentials = "none";
 ```
 
-No authentication. Only valid for public caches.
+No authentication.
 
 ## Systemd Hardening
 
@@ -629,11 +648,12 @@ configuration.
     enable = true;
     openFirewall = false;  # Behind a reverse proxy
 
+    # GITHUB_WEBHOOK_SECRET, JWT_SECRET, GITHUB_OAUTH_CLIENT_SECRET, CACHIX_AUTH_TOKEN
     environmentFile = config.sops.secrets.eka-ci-env.path;
 
     credentials = {
-      github-app-key = config.sops.secrets.github-app-json.path;
-      s3-creds       = config.sops.secrets.s3-json.path;
+      github-app-key = config.sops.secrets.github-app-json.path;  # JSON: GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY
+      s3-creds       = config.sops.secrets.s3-json.path;          # JSON: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
     };
 
     extraEnvironment.RUST_LOG = "info";
@@ -648,10 +668,14 @@ configuration.
       graph_lru_capacity = 200000;  # Large repo
       default_merge_method = "squash";
 
-      security = {
-        audit_hooks = true;
-        allow_insecure_webhooks = false;
+      admins = [{ username = "octocat"; github_id = 583231; }];
+
+      oauth = {
+        client_id = "Iv1.0123456789abcdef";
+        redirect_url = "https://ci.example.com/github/auth/callback";
       };
+
+      security.audit_hooks = true;
 
       github_apps = [{
         id = "main";
@@ -662,16 +686,6 @@ configuration.
         };
       }];
 
-      gitea_instances = [{
-        domain = "gitea.example.com";
-        token = null;  # Provided via environmentFile
-      }];
-
-      gitlab_instances = [{
-        domain = "gitlab.com";
-        token = null;  # Provided via environmentFile
-      }];
-
       caches = [
         {
           id = "s3-production";
@@ -680,7 +694,7 @@ configuration.
           credentials.systemd-credential.name = "s3-creds";
           permissions = {
             allow_all = false;
-            allowed_repos = [ "myorg/production-*" ];
+            allowed_repos = [ "myorg/production" ];
             allowed_branches = [ "main" ];
           };
         }

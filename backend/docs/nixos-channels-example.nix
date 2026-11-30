@@ -8,11 +8,10 @@
     settings = {
       # ... other settings ...
 
-      # Release channels configuration
-      channels = [
-        {
-          # Stable release channel
-          forge = "github";
+      # Release channels, keyed by an arbitrary identifier.
+      # Only GitHub is supported for promotion.
+      channels = {
+        stable = {
           owner = "myorg";
           repo = "nixpkgs";
           name = "stable";
@@ -27,12 +26,9 @@
             "firefox"
             "chromium"
           ];
-          dry_run = false;
-        }
+        };
 
-        {
-          # Beta release channel with dry-run enabled
-          forge = "github";
+        beta = {
           owner = "myorg";
           repo = "nixpkgs";
           name = "beta";
@@ -42,37 +38,20 @@
             "coreutils"
             "bash"
           ];
-          packages = [ ];
           dry_run = true; # Test mode - evaluation only, no push
-        }
+        };
+      };
 
-        {
-          # GitLab release channel example
-          forge = "gitlab";
-          owner = "mygroup";
-          repo = "myproject";
-          name = "production";
-          tracking_branch = "main";
-          target_branch = "production-packages";
-          required = [
-            "unit-tests"
-            "integration-tests"
-          ];
-          packages = [
-            "backend"
-            "frontend"
-            "database-migrations"
-          ];
-          dry_run = false;
-        }
-      ];
-
-      # Required: GitHub Apps for authentication
+      # GitHub App the server authenticates as (needs contents: write to
+      # fast-forward the target branch).
       github_apps = [
         {
-          app_id = 123456;
-          owner = "myorg";
-          private_key_file = "/run/secrets/github-app-key.pem";
+          id = "main";
+          credentials = {
+            file = {
+              path = "/run/secrets/github-app.json";
+            };
+          };
         }
       ];
     };
