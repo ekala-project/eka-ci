@@ -25,7 +25,7 @@ by every bar, legend, chip and status badge in the UI.
 
     Succeeded          Completed Success
     Failed             Completed Failure, Interrupted _, UnsatisfiableRequirements
-    Dependency failed  TransitiveFailure, Blocked
+    Dependency failed  TransitiveFailure
     Retrying           FailedRetry
     Building           Building
     Pending            Queued, Buildable (and anything not yet counted)
@@ -86,9 +86,6 @@ bucketOf state =
             Failed
 
         BS.TransitiveFailure ->
-            DepFailed
-
-        BS.Blocked ->
             DepFailed
 
 
@@ -236,7 +233,6 @@ type alias StateCounts a =
         , completedFailureDrvs : Int
         , failedRetryDrvs : Int
         , transitiveFailureDrvs : Int
-        , blockedDrvs : Int
         , interruptedDrvs : Int
     }
 
@@ -250,7 +246,7 @@ fromJobSet s =
         { total = s.totalDrvs
         , succeeded = s.completedSuccessDrvs
         , failed = s.completedFailureDrvs + s.interruptedDrvs
-        , depFailed = s.transitiveFailureDrvs + s.blockedDrvs
+        , depFailed = s.transitiveFailureDrvs
         , retrying = s.failedRetryDrvs
         , building = s.buildingDrvs
         , pending = s.queuedDrvs + s.buildableDrvs

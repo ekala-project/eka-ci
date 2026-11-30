@@ -153,6 +153,12 @@
 - The graph service no longer logs `UpdateState caller dropped the response
   oneshot` for every state change sent by the recorder and builder threads;
   those updates never wait for a reply, and the warning was spurious
+- Removed the `Blocked` build state. No code path ever assigned it:
+  non-retryable interruptions mark dependents `TransitiveFailure`. The
+  `blocked_drvs` count (always 0) is gone from the jobset/repository API
+  responses, websocket events, MCP output and web UI. A migration resets
+  any stray `build_state = 100` rows to `Queued`. Older `ekaci` CLI builds
+  expect `blocked_drvs` in jobset details, so upgrade the CLI with the server
 
 ### PR evaluation
 

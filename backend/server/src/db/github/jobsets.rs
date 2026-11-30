@@ -382,13 +382,13 @@ pub async fn get_job_config_for_drv(
 /// Jobs skipped by the jobset's rebuild strategy are never built and do not count.
 pub async fn all_jobs_concluded(jobset_id: i64, pool: &Pool<Sqlite>) -> anyhow::Result<bool> {
     // Query for jobs that are NOT in terminal states
-    // Non-terminal states: Queued (0), Buildable (1), FailedRetry (2), Building (7), Blocked (100)
+    // Non-terminal states: Queued (0), Buildable (1), FailedRetry (2), Building (7)
     let non_terminal_count: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(*)
         FROM Job j
         JOIN Drv d ON j.drv_id = d.ROWID
-        WHERE j.jobset = ? AND j.skipped = 0 AND d.build_state IN (0, 1, 2, 7, 100)
+        WHERE j.jobset = ? AND j.skipped = 0 AND d.build_state IN (0, 1, 2, 7)
         "#,
     )
     .bind(jobset_id)

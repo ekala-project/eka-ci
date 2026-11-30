@@ -195,7 +195,6 @@ Queued ──▶ UnsatisfiableRequirements   (no builder has the required featur
   `TransitiveFailure` and records the pair in the `TransitiveFailure` table.
   When the failed drv later succeeds (manual rebuild), those dependents are
   cleared back to `Queued` and re-checked.
-- `Blocked` exists in the enum but is not currently set by any code path.
 - `Completed(_)` is terminal; only an explicit rebuild
   (`POST /v1/drvs/{drv}/rebuild`, `/v1/admin/rebuild-all-failed`) starts over.
 

@@ -574,7 +574,6 @@ fn build_state_severity(state: &DrvBuildState) -> u8 {
         DrvBuildState::Interrupted(DrvBuildInterruptionKind::Cancelled) => 1,
         DrvBuildState::Queued => 2,
         DrvBuildState::Buildable => 2,
-        DrvBuildState::Blocked => 2,
         DrvBuildState::FailedRetry => 3,
         DrvBuildState::Building => 3,
         DrvBuildState::Interrupted(DrvBuildInterruptionKind::Timeout) => 4,
@@ -608,7 +607,6 @@ fn state_emoji(state: &DrvBuildState) -> &'static str {
         DrvBuildState::Interrupted(_) => ":x:",
         DrvBuildState::Building | DrvBuildState::FailedRetry => ":hourglass:",
         DrvBuildState::Queued | DrvBuildState::Buildable => ":clock3:",
-        DrvBuildState::Blocked => ":lock:",
     }
 }
 
@@ -628,7 +626,6 @@ fn state_label(state: &DrvBuildState) -> &'static str {
         DrvBuildState::FailedRetry => "Retrying",
         DrvBuildState::Queued => "Queued",
         DrvBuildState::Buildable => "Queued",
-        DrvBuildState::Blocked => "Blocked",
     }
 }
 

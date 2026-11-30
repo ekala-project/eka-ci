@@ -33,7 +33,6 @@ pub(super) fn update_metrics(
         Buildable,
         Building,
         FailedRetry,
-        Blocked,
         TransitiveFailure,
         Completed(DrvBuildResult::Success),
         Completed(DrvBuildResult::Failure),

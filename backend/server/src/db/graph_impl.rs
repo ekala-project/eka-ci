@@ -192,7 +192,6 @@ pub fn convert_build_state(
             DrvBuildState::Interrupted(DrvBuildInterruptionKind::SchedulerDeath)
         },
         LocalState::TransitiveFailure => DrvBuildState::TransitiveFailure,
-        LocalState::Blocked => DrvBuildState::Blocked,
         LocalState::UnsatisfiableRequirements => DrvBuildState::UnsatisfiableRequirements,
     }
 }
@@ -234,7 +233,6 @@ pub fn convert_build_state_back(
             LocalState::Interrupted(LocalInterrupt::SchedulerDeath)
         },
         DrvBuildState::TransitiveFailure => LocalState::TransitiveFailure,
-        DrvBuildState::Blocked => LocalState::Blocked,
         DrvBuildState::UnsatisfiableRequirements => LocalState::UnsatisfiableRequirements,
     }
 }

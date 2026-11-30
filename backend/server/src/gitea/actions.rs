@@ -374,9 +374,7 @@ fn status_from_build_state(state: &DrvBuildState) -> (CheckStatus, Option<CheckC
     use crate::db::model::build_event::{DrvBuildInterruptionKind, DrvBuildResult};
 
     match state {
-        DrvBuildState::Queued | DrvBuildState::Buildable | DrvBuildState::Blocked => {
-            (CheckStatus::Queued, None)
-        },
+        DrvBuildState::Queued | DrvBuildState::Buildable => (CheckStatus::Queued, None),
         DrvBuildState::FailedRetry => (CheckStatus::Queued, None), // Will retry
         DrvBuildState::Building => (CheckStatus::InProgress, None),
         DrvBuildState::Completed(DrvBuildResult::Success) => {

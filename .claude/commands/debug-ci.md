@@ -37,7 +37,7 @@ cargo run --bin ekaci -- jobset <ID> --failures
 cargo run --bin ekaci -- drv info <drv_path>
 ```
 
-Build states: `Queued`, `Buildable`, `FailedRetry`, `Building`, `Completed(Success)`, `Completed(Failure)`, `TransitiveFailure`, `Interrupted(*)`, `Blocked`, `UnsatisfiableRequirements`.
+Build states: `Queued`, `Buildable`, `FailedRetry`, `Building`, `Completed(Success)`, `Completed(Failure)`, `TransitiveFailure`, `Interrupted(*)`, `UnsatisfiableRequirements`.
 
 ## Step 3: Diagnose Root Causes
 

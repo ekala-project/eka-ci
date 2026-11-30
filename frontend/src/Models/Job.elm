@@ -39,7 +39,6 @@ type alias JobSetDetails =
     , completedFailureDrvs : Int
     , failedRetryDrvs : Int
     , transitiveFailureDrvs : Int
-    , blockedDrvs : Int
     , interruptedDrvs : Int
     }
 

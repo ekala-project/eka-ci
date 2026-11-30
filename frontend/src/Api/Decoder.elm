@@ -69,7 +69,6 @@ repositoryJobSet =
         |> andMap (D.field "completed_success_drvs" D.int)
         |> andMap (D.field "completed_failure_drvs" D.int)
         |> andMap (D.field "transitive_failure_drvs" D.int)
-        |> andMap (D.field "blocked_drvs" D.int)
         |> andMap (D.field "interrupted_drvs" D.int)
         |> andMap (D.field "new_jobs" D.int)
         |> andMap (D.field "changed_jobs" D.int)
@@ -120,7 +119,6 @@ jobSetDetails =
         |> andMap (D.field "completed_failure_drvs" D.int)
         |> andMap (D.field "failed_retry_drvs" D.int)
         |> andMap (D.field "transitive_failure_drvs" D.int)
-        |> andMap (D.field "blocked_drvs" D.int)
         |> andMap (D.field "interrupted_drvs" D.int)
 
 
@@ -247,9 +245,6 @@ buildState =
 
                         "TransitiveFailure" ->
                             D.succeed BS.TransitiveFailure
-
-                        "Blocked" ->
-                            D.succeed BS.Blocked
 
                         "UnsatisfiableRequirements" ->
                             D.succeed BS.UnsatisfiableRequirements

@@ -118,7 +118,6 @@ type alias JobStatsUpdateEvent =
     , completedFailureDrvs : Int
     , failedRetryDrvs : Int
     , transitiveFailureDrvs : Int
-    , blockedDrvs : Int
     , interruptedDrvs : Int
     , timestamp : String
     }
@@ -201,7 +200,6 @@ jobStatsUpdateDecoder =
         |> andMap (D.field "completed_failure_drvs" D.int)
         |> andMap (D.field "failed_retry_drvs" D.int)
         |> andMap (D.field "transitive_failure_drvs" D.int)
-        |> andMap (D.field "blocked_drvs" D.int)
         |> andMap (D.field "interrupted_drvs" D.int)
         |> andMap (D.field "timestamp" D.string)
 

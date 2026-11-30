@@ -21,7 +21,6 @@ pub(super) fn format_build_state(state: &DrvBuildState) -> &'static str {
         DrvBuildState::Interrupted(DrvBuildInterruptionKind::SchedulerDeath) => {
             "interrupted (scheduler death)"
         },
-        DrvBuildState::Blocked => "blocked",
         DrvBuildState::UnsatisfiableRequirements => "unsatisfiable requirements",
     }
 }

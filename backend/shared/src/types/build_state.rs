@@ -37,28 +37,17 @@ pub enum DrvBuildState {
     Completed(DrvBuildResult),
     /// Build was interrupted before it could complete.
     ///
-    /// For some interruption kinds, the build will be retried automatically. In those cases, the
-    /// build will be immediately marked as buildable again. Dependants are not affected.
+    /// Retryable interruption kinds (see [`DrvBuildInterruptionKind::is_retryable`]) share the
+    /// two-attempt budget of failed builds: the first interruption moves the build to
+    /// [`DrvBuildState::FailedRetry`], a second one to `Completed(Failure)`.
     ///
-    /// For most interruption kinds however, an automatic retry makes no sense. A new attempt at
-    /// building the derivation may be queued manually or when the job configuration changed. All
-    /// transitive dependants of this derivation will be marked as blocked, until the next build
-    /// attempt. This derivation build will never leave this state in that case.
+    /// For non-retryable interruption kinds the build stays in this terminal state and all
+    /// transitive dependants are marked as [`DrvBuildState::TransitiveFailure`].
     Interrupted(DrvBuildInterruptionKind),
     /// At least one transitive dependency of this build has failed.
     ///
     /// This is a terminal state, a derivation build will never leave this state.
     TransitiveFailure,
-    /// At least one transitive dependency of this build has been interrupted.
-    ///
-    /// A failing build of another transitive dependency has a higher precedence than this. The
-    /// transitive failure state therefore takes priority over this state and overwrite it.
-    ///
-    /// Otherwise, the derivation build stays in this state until a later build attempt of the
-    /// dependency completes. Every time a build attempt completes, the scheduler checks if a
-    /// previous build attempt has been interrupted, and if so, unblocks all transitive dependants
-    /// again. Once a derivation build is unblocked, it will be queued again.
-    Blocked,
     /// This build requires system features that no available builder provides.
     ///
     /// This is a terminal state. The derivation cannot be built until a builder with the
@@ -101,7 +90,6 @@ impl FromStr for DrvBuildState {
             "failedretry" | "failed_retry" => Ok(DrvBuildState::FailedRetry),
             "building" => Ok(DrvBuildState::Building),
             "transitivefailure" | "transitive_failure" => Ok(DrvBuildState::TransitiveFailure),
-            "blocked" => Ok(DrvBuildState::Blocked),
             "unsatisfiablerequirements" | "unsatisfiable_requirements" => {
                 Ok(DrvBuildState::UnsatisfiableRequirements)
             },
@@ -110,7 +98,7 @@ impl FromStr for DrvBuildState {
             "failure" => Ok(DrvBuildState::Completed(DrvBuildResult::Failure)),
             _ => Err(format!(
                 "Invalid build state '{}'. Valid states: queued, buildable, failed_retry, \
-                 building, success, failure, transitive_failure, blocked, \
+                 building, success, failure, transitive_failure, \
                  unsatisfiable_requirements",
                 s
             )),
@@ -173,7 +161,7 @@ pub enum DrvBuildInterruptionKind {
 impl DrvBuildInterruptionKind {
     /// Whether this interruption kind is transient and the build should be
     /// retried automatically. Non-retryable interruptions (Cancelled,
-    /// SchedulerDeath) propagate `Blocked` to dependents immediately.
+    /// SchedulerDeath) propagate `TransitiveFailure` to dependents immediately.
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,

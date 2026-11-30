@@ -154,9 +154,9 @@ impl From<DrvBuildState> for GiteaCheckStatus {
             },
             DrvBuildState::Building => Self::InProgress,
             DrvBuildState::Completed(_) | DrvBuildState::Interrupted(_) => Self::Completed,
-            DrvBuildState::TransitiveFailure
-            | DrvBuildState::Blocked
-            | DrvBuildState::UnsatisfiableRequirements => Self::Completed,
+            DrvBuildState::TransitiveFailure | DrvBuildState::UnsatisfiableRequirements => {
+                Self::Completed
+            },
         }
     }
 }
@@ -170,9 +170,9 @@ impl From<DrvBuildState> for GiteaCheckConclusion {
             DrvBuildState::Completed(DrvBuildResult::Failure) => Self::Failure,
             DrvBuildState::Interrupted(DrvBuildInterruptionKind::Cancelled) => Self::Cancelled,
             DrvBuildState::Interrupted(_) => Self::Failure,
-            DrvBuildState::TransitiveFailure
-            | DrvBuildState::Blocked
-            | DrvBuildState::UnsatisfiableRequirements => Self::Failure,
+            DrvBuildState::TransitiveFailure | DrvBuildState::UnsatisfiableRequirements => {
+                Self::Failure
+            },
             // Pending states shouldn't convert to conclusion
             _ => Self::Neutral,
         }
@@ -192,7 +192,6 @@ impl From<DrvBuildState> for GiteaStatusState {
             DrvBuildState::Completed(DrvBuildResult::Failure) => Self::Failure,
             DrvBuildState::Interrupted(_)
             | DrvBuildState::TransitiveFailure
-            | DrvBuildState::Blocked
             | DrvBuildState::UnsatisfiableRequirements => Self::Error,
         }
     }

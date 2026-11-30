@@ -38,7 +38,6 @@ module ekaci {
     | Completed(BuildResult)
     | Interrupted(InterruptKind)
     | TransitiveFailure
-    | Blocked
     | UnsatisfiableRequirements
 
   type JobDifference = New | Changed | Removed

@@ -50,7 +50,6 @@ pub struct JobStatsUpdate {
     pub completed_failure_drvs: i64,
     pub failed_retry_drvs: i64,
     pub transitive_failure_drvs: i64,
-    pub blocked_drvs: i64,
     pub interrupted_drvs: i64,
     pub timestamp: DateTime<Utc>,
 }

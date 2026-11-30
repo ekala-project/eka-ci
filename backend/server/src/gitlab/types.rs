@@ -129,9 +129,9 @@ impl From<DrvBuildState> for GitLabStatusState {
             DrvBuildState::Completed(DrvBuildResult::Failure) => Self::Failed,
             DrvBuildState::Interrupted(DrvBuildInterruptionKind::Cancelled) => Self::Canceled,
             DrvBuildState::Interrupted(_) => Self::Failed,
-            DrvBuildState::TransitiveFailure
-            | DrvBuildState::Blocked
-            | DrvBuildState::UnsatisfiableRequirements => Self::Failed,
+            DrvBuildState::TransitiveFailure | DrvBuildState::UnsatisfiableRequirements => {
+                Self::Failed
+            },
         }
     }
 }

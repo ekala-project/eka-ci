@@ -24,7 +24,6 @@ pub(super) fn build_state_to_gitea_state(
     match state {
         crate::db::model::build_event::DrvBuildState::Queued
         | crate::db::model::build_event::DrvBuildState::Buildable
-        | crate::db::model::build_event::DrvBuildState::Blocked
         | crate::db::model::build_event::DrvBuildState::FailedRetry => "pending".to_string(),
         crate::db::model::build_event::DrvBuildState::Building => "running".to_string(),
         crate::db::model::build_event::DrvBuildState::Completed(DrvBuildResult::Success) => {
@@ -54,7 +53,6 @@ pub(super) fn status_to_strings(
     match state {
         crate::db::model::build_event::DrvBuildState::Queued
         | crate::db::model::build_event::DrvBuildState::Buildable
-        | crate::db::model::build_event::DrvBuildState::Blocked
         | crate::db::model::build_event::DrvBuildState::FailedRetry => ("queued".to_string(), None),
         crate::db::model::build_event::DrvBuildState::Building => ("in_progress".to_string(), None),
         crate::db::model::build_event::DrvBuildState::Completed(DrvBuildResult::Success) => {

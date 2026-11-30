@@ -91,7 +91,6 @@ fn format_jobset_breakdown(details: &crate::db::github::JobSetDetails) -> String
          \x20 Building:             {}\n\
          \x20 Buildable:            {}\n\
          \x20 Queued:               {}\n\
-         \x20 Blocked:              {}\n\
          \x20 Interrupted:          {}\n",
         details.total_drvs,
         details.completed_success_drvs,
@@ -101,7 +100,6 @@ fn format_jobset_breakdown(details: &crate::db::github::JobSetDetails) -> String
         details.building_drvs,
         details.buildable_drvs,
         details.queued_drvs,
-        details.blocked_drvs,
         details.interrupted_drvs,
     )
 }

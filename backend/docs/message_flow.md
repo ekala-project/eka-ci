@@ -94,7 +94,6 @@ pub enum DrvBuildState {
     Completed(Success/Failure),// Terminal state
     Interrupted(kind),         // OutOfMemory | Timeout | Cancelled | ProcessDeath | SchedulerDeath
     TransitiveFailure,         // Blocked by failed dependency
-    Blocked,                   // Defined but not currently set by any code path
     UnsatisfiableRequirements, // No builder offers the required system features
 }
 ```

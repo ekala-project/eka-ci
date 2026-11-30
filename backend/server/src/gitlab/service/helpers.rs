@@ -25,7 +25,6 @@ pub(super) fn build_state_to_pipeline_status(
     match state {
         crate::db::model::build_event::DrvBuildState::Queued
         | crate::db::model::build_event::DrvBuildState::Buildable
-        | crate::db::model::build_event::DrvBuildState::Blocked
         | crate::db::model::build_event::DrvBuildState::FailedRetry => "pending".to_string(),
         crate::db::model::build_event::DrvBuildState::Building => "running".to_string(),
         crate::db::model::build_event::DrvBuildState::Completed(DrvBuildResult::Success) => {

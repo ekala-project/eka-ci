@@ -110,7 +110,6 @@ applyStats event job =
         , completedFailureDrvs = event.completedFailureDrvs
         , failedRetryDrvs = event.failedRetryDrvs
         , transitiveFailureDrvs = event.transitiveFailureDrvs
-        , blockedDrvs = event.blockedDrvs
         , interruptedDrvs = event.interruptedDrvs
     }
 

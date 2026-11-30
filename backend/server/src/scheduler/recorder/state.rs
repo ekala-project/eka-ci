@@ -46,7 +46,6 @@ impl RecorderWorker {
                     completed_failure_drvs: details.completed_failure_drvs,
                     failed_retry_drvs: details.failed_retry_drvs,
                     transitive_failure_drvs: details.transitive_failure_drvs,
-                    blocked_drvs: details.blocked_drvs,
                     interrupted_drvs: details.interrupted_drvs,
                     timestamp: Utc::now(),
                 });

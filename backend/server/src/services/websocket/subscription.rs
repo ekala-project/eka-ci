@@ -126,7 +126,6 @@ mod tests {
             completed_failure_drvs: 0,
             failed_retry_drvs: 0,
             transitive_failure_drvs: 0,
-            blocked_drvs: 0,
             interrupted_drvs: 0,
             timestamp: Utc::now(),
         })

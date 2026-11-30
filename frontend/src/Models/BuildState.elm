@@ -24,7 +24,6 @@ type DrvBuildState
     | Completed DrvBuildResult
     | TransitiveFailure
     | Interrupted DrvBuildInterruptionKind
-    | Blocked
     | UnsatisfiableRequirements
 
 
@@ -85,9 +84,6 @@ toString state =
 
         Interrupted SchedulerDeath ->
             "Scheduler died"
-
-        Blocked ->
-            "Blocked"
 
         UnsatisfiableRequirements ->
             "Unsatisfiable"

@@ -307,7 +307,6 @@ pub fn build_state_to_graphql(
             ("COMPLETED", Some("NEUTRAL"))
         },
         DrvBuildState::Interrupted(_) => ("COMPLETED", Some("FAILURE")),
-        DrvBuildState::Blocked => ("COMPLETED", Some("FAILURE")),
         DrvBuildState::UnsatisfiableRequirements => ("COMPLETED", Some("FAILURE")),
     }
 }

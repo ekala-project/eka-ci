@@ -438,7 +438,6 @@ fn state_from_build_state(state: &DrvBuildState) -> CommitStatusState {
         },
         DrvBuildState::Interrupted(_) => CommitStatusState::Failed,
         DrvBuildState::UnsatisfiableRequirements => CommitStatusState::Failed,
-        DrvBuildState::Blocked => CommitStatusState::Pending,
     }
 }
 
@@ -466,7 +465,6 @@ fn state_description(state: &DrvBuildState) -> &'static str {
             "failed (scheduler died)"
         },
         DrvBuildState::UnsatisfiableRequirements => "failed (unsatisfiable requirements)",
-        DrvBuildState::Blocked => "blocked (waiting for dependencies)",
     }
 }
 

@@ -110,7 +110,6 @@ pub struct JobSetDetails {
     pub completed_failure_drvs: i64,
     pub failed_retry_drvs: i64,
     pub transitive_failure_drvs: i64,
-    pub blocked_drvs: i64,
     pub interrupted_drvs: i64,
 }
 
@@ -139,7 +138,6 @@ pub struct RepositoryJobSetSummary {
     pub completed_success_drvs: i64,
     pub completed_failure_drvs: i64,
     pub transitive_failure_drvs: i64,
-    pub blocked_drvs: i64,
     pub interrupted_drvs: i64,
     // Change summary counts
     pub new_jobs: i64,

@@ -30,7 +30,6 @@ type alias RepositoryJobSet =
     , completedSuccessDrvs : Int
     , completedFailureDrvs : Int
     , transitiveFailureDrvs : Int
-    , blockedDrvs : Int
     , interruptedDrvs : Int
     , newJobs : Int
     , changedJobs : Int
