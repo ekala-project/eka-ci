@@ -485,11 +485,10 @@ settings.channels.unstable = {
 **Type:** `null or submodule`
 **Default:** `null`
 
-Generate a `search.db.zst` (SQLite FTS5 with packages and files) after each channel
+Generate a `search.db.zst` (SQLite FTS5 with packages, files and NixOS options) after each channel
 promotion. Fields: `enabled` (default `true`), `destination` (`s3://bucket/prefix`, uploaded
 with `aws s3 cp`, or a local directory), `public_url`, `credentials` (default `"none"`) and
-`channels` (channel IDs such as `github/myorg/packages/unstable`; empty means all). The
-options table is *planned* and currently always empty. S3 uploads need the `aws` CLI, which
+`channels` (channel IDs such as `github/myorg/packages/unstable`; empty means all). S3 uploads need the `aws` CLI, which
 the module does not put on the service `PATH`; add it with
 `systemd.services.eka-ci.path = [ pkgs.awscli2 ];`.
 

@@ -103,7 +103,7 @@ Generates a compressed SQLite database (`search.db.zst`) per channel after promo
 
 - **Packages**: attr path, pname, version, description, outputs, main program
 - **Files**: every installed file from successful builds (replaces `nix-locate`)
-- **Options** (*planned*): the table exists but is always empty; there is no options generator yet
+- **Options**: NixOS options (name, type, default, example, description, declarations) from a `nix eval` of the channel's module system; no builds
 
 Uploaded to S3 or local filesystem. Powers instant FTS5 lookups in ekapkgs-cli.
 

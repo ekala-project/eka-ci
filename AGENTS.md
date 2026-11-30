@@ -137,10 +137,11 @@ successful promotion, and from the GitHub push webhook
 (`github/webhook/push.rs`) on any push to a channel's target branch.
 It runs the generators in `backend/search_index/src/generators/`
 (`packages.rs` shells out to `nix search`, `files.rs` walks store
-paths), builds a single `search.db` via `sqlite.rs`, and uploads it
+paths, `options.rs` runs `nix eval` on `options.nix` to flatten the
+NixOS module options), builds a single `search.db` via `sqlite.rs`, and uploads it
 zstd-compressed as `{channel}/search.db.zst` to a configured
 destination (S3 or local path) via `server/src/search_index/upload.rs`.
-The `options` table is always empty (no options generator yet).
+A failing generator logs a warning and leaves its table empty.
 Configuration lives in the `[search_index]` section of `ekaci.toml`.
 
 **Rebuild strategies** (`server/src/nix/strategy/`):

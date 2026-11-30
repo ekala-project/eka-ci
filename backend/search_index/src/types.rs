@@ -47,13 +47,16 @@ pub struct OptionEntry {
     /// Option type (e.g. "boolean", "list of string").
     #[serde(default, rename = "type")]
     pub type_name: String,
-    /// JSON-serialized default value.
+    /// Default value: the `literalExpression` text (Nix syntax) or
+    /// `literalMD` text (Markdown) rendered by the module system, or a
+    /// JSON serialization for any other value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
-    /// JSON-serialized example value.
+    /// Example value, rendered like `default`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
-    /// Source file declarations.
+    /// Declaring module files, relative to the repository root
+    /// (e.g. "nixos/modules/services/networking/ssh/sshd.nix").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declarations: Vec<String>,
     /// Whether the option is read-only.

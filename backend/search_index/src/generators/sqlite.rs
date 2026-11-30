@@ -70,7 +70,8 @@ pub fn build_database_to_path(
     // Optimize FTS indexes after bulk insert.
     conn.execute_batch(
         "INSERT INTO packages_fts(packages_fts) VALUES('optimize');
-         INSERT INTO files_fts(files_fts) VALUES('optimize');",
+         INSERT INTO files_fts(files_fts) VALUES('optimize');
+         INSERT INTO options_fts(options_fts) VALUES('optimize');",
     )
     .context("failed to optimize FTS indexes")?;
 
@@ -126,6 +127,12 @@ fn create_schema(conn: &Connection) -> Result<()> {
         CREATE VIRTUAL TABLE files_fts USING fts5(
             file, package,
             content='files',
+            content_rowid='rowid'
+        );
+
+        CREATE VIRTUAL TABLE options_fts USING fts5(
+            name, description,
+            content='options',
             content_rowid='rowid'
         );",
     )
@@ -222,6 +229,10 @@ fn insert_options(conn: &Connection, options: &[OptionEntry]) -> Result<()> {
         )
         .context("failed to prepare options insert")?;
 
+    let mut fts_stmt = conn
+        .prepare("INSERT INTO options_fts (rowid, name, description) VALUES (?1, ?2, ?3)")
+        .context("failed to prepare options_fts insert")?;
+
     for opt in options {
         let declarations = if opt.declarations.is_empty() {
             None
@@ -229,27 +240,29 @@ fn insert_options(conn: &Connection, options: &[OptionEntry]) -> Result<()> {
             Some(serde_json::to_string(&opt.declarations).unwrap_or_default())
         };
 
-        stmt.execute(rusqlite::params![
-            opt.name,
-            if opt.description.is_empty() {
-                None
-            } else {
-                Some(&opt.description)
-            },
-            if opt.type_name.is_empty() {
-                None
-            } else {
-                Some(&opt.type_name)
-            },
-            opt.default,
-            opt.example,
-            declarations,
-            opt.read_only as i32,
-        ])
-        .with_context(|| format!("failed to insert option: {}", opt.name))?;
+        let rowid = stmt
+            .insert(rusqlite::params![
+                opt.name,
+                non_empty(&opt.description),
+                non_empty(&opt.type_name),
+                opt.default,
+                opt.example,
+                declarations,
+                opt.read_only as i32,
+            ])
+            .with_context(|| format!("failed to insert option: {}", opt.name))?;
+
+        fts_stmt
+            .execute(rusqlite::params![rowid, opt.name, opt.description])
+            .with_context(|| format!("failed to insert option into FTS index: {}", opt.name))?;
     }
 
     Ok(())
+}
+
+/// Map an empty string to SQL NULL.
+fn non_empty(s: &str) -> Option<&str> {
+    if s.is_empty() { None } else { Some(s) }
 }
 
 /// Store manifest metadata as key-value pairs.
@@ -373,5 +386,55 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rev, "abc123");
+    }
+
+    #[test]
+    fn build_database_with_options() {
+        let options = vec![OptionEntry {
+            name: "services.openssh.enable".to_string(),
+            description: "Whether to enable the OpenSSH secure shell daemon.".to_string(),
+            type_name: "boolean".to_string(),
+            default: Some("false".to_string()),
+            example: None,
+            declarations: vec!["nixos/modules/services/networking/ssh/sshd.nix".to_string()],
+            read_only: false,
+        }];
+        let manifest = Manifest {
+            generated_at: "2026-09-27T00:00:00Z".to_string(),
+            channel_name: "unstable".to_string(),
+            nixpkgs_rev: "abc123".to_string(),
+            package_count: 0,
+            file_count: 0,
+            option_count: options.len(),
+        };
+
+        let data = build_database(&[], &[], &options, &manifest).unwrap();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), &data).unwrap();
+        let conn = Connection::open(tmp.path()).unwrap();
+
+        let (ty, default, example, decls): (String, String, Option<String>, String) = conn
+            .query_row(
+                "SELECT type, default_val, example, declarations FROM options",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(ty, "boolean");
+        assert_eq!(default, "false");
+        assert_eq!(example, None);
+        assert_eq!(
+            decls,
+            r#"["nixos/modules/services/networking/ssh/sshd.nix"]"#
+        );
+
+        let found: String = conn
+            .query_row(
+                "SELECT name FROM options_fts WHERE options_fts MATCH 'openssh'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, "services.openssh.enable");
     }
 }

@@ -1,8 +1,8 @@
 # Search Index
 
-EkaCI can publish a per-channel SQLite search database for package and
-file search tools such as `ekapkgs` (tab completion, `ekapkgs search
-packages`, `ekapkgs search files`). The database uses FTS5, so clients
+EkaCI can publish a per-channel SQLite search database for package,
+file and NixOS option search tools such as `ekapkgs` (tab completion,
+`ekapkgs search packages`, `ekapkgs search files`, option lookups). The database uses FTS5, so clients
 query it directly without loading it into memory or evaluating Nix.
 
 The feature is optional and requires [release channels][channels], which
@@ -80,7 +80,7 @@ CREATE TABLE packages (
     pname        TEXT NOT NULL,
     version      TEXT NOT NULL,
     description  TEXT,
-    outputs      TEXT,              -- JSON array; currently not populated
+    outputs      TEXT,              -- JSON array, e.g. ["dev","out"]
     main_program TEXT               -- meta.mainProgram; currently not populated
 );
 CREATE VIRTUAL TABLE packages_fts USING fts5(
@@ -99,13 +99,16 @@ CREATE VIRTUAL TABLE files_fts USING fts5(
 );
 
 CREATE TABLE options (
-    name         TEXT PRIMARY KEY,
-    description  TEXT,
-    type         TEXT,
-    default_val  TEXT,              -- JSON
-    example      TEXT,              -- JSON
-    declarations TEXT,              -- JSON array
+    name         TEXT PRIMARY KEY,  -- e.g. services.openssh.enable
+    description  TEXT,              -- Markdown
+    type         TEXT,              -- e.g. "boolean", "list of package"
+    default_val  TEXT,              -- rendered default (see below)
+    example      TEXT,              -- rendered example (see below)
+    declarations TEXT,              -- JSON array of module paths
     read_only    INTEGER NOT NULL DEFAULT 0
+);
+CREATE VIRTUAL TABLE options_fts USING fts5(
+    name, description, content='options', content_rowid='rowid'
 );
 
 CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -116,14 +119,59 @@ CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 - **packages**: `nix search <channel flake at the promoted commit> --json ^`
   for `x86_64-linux`, with the `legacyPackages.<system>.` prefix stripped.
+  `outputs` comes from the outputs of jobs that built at the promoted
+  commit: a job named `<attr>` or `<attr>.x86_64-linux` matches the
+  package `<attr>`, and packages with no matching job have
+  `outputs = NULL`.
 - **files**: every file and symlink under the store outputs of the
   channel's successfully built jobs at that commit.
+- **options**: `nix eval` of the channel's NixOS module system (see below).
 - **metadata**: `nixpkgs_rev` holds the indexed commit SHA.
+
+### Options
+
+The options generator (`generators/options.rs`) runs
+`nix eval --json --impure` on an expression
+(`backend/search_index/src/generators/options.nix`) that:
+
+1. fetches the flake source at the promoted commit with
+   `builtins.getFlake`,
+2. evaluates `nixos/lib/eval-config.nix` with no extra modules,
+3. flattens `options` with `lib.optionAttrSetToDocList`, the same function
+   `nixosOptionsDoc` uses for the NixOS manual's `options.json`,
+4. keeps only visible, non-internal options, and
+5. strips the source-tree prefix from declarations, so they read as
+   `nixos/modules/...`.
+
+This is the same data as `options.json`, but no derivation is built. Like
+the other generators, it runs `nix` directly as the server user.
+
+A repository without `nixos/lib/eval-config.nix` (such as a package-only
+repo) evaluates to `null`, which gives an empty `options` table and an
+info log line. If evaluation fails for any other reason, the server logs a
+warning (`search_index_options_failed`) and leaves the table empty.
+
+Default and example values are stored the way the module system renders
+them: Nix syntax for a `literalExpression` (for example `false` or
+`[ pkgs.firefox ]`), Markdown for a `literalMD`, and JSON for anything
+else.
+
+Example query:
+
+```sql
+SELECT o.name, o.type, o.default_val
+FROM options_fts f JOIN options o ON o.rowid = f.rowid
+WHERE options_fts MATCH 'openssh'
+ORDER BY rank;
+```
 
 ### Current limitations
 
-- **The `options` table is always empty** (and `option_count` is `0`).
-  There is no options generator yet, but the table is part of the schema so
-  clients can rely on it existing.
-- `packages.outputs` and `packages.main_program` are not populated yet.
-- Packages are indexed for `x86_64-linux` only.
+- `packages.main_program` is not populated yet: `nix search` does not
+  report `meta.mainProgram`, and evaluating it would mean a second full
+  evaluation of the package set.
+- Packages and options are indexed for `x86_64-linux` only.
+- Options come from a bare NixOS evaluation (`modules = [ ]`), so the
+  index does not include options from out-of-tree modules.
+- The options generator needs `nix eval --impure` with flakes enabled for
+  the server user, the same setup `nix search` already requires.

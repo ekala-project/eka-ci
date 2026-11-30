@@ -35,6 +35,18 @@
 - Crate versions are unified at 0.2.0 and the project is licensed
   AGPL-3.0-or-later, declared in Cargo and Nix package metadata
 
+### Search index
+
+- The search database's `options` table is now populated with NixOS
+  options (name, type, default, example, description, declarations) by
+  evaluating the channel's `nixos/lib/eval-config.nix` with `nix eval`,
+  the same data `nixosOptionsDoc` writes to `options.json`, without
+  building anything. Repositories without NixOS modules, or whose
+  evaluation fails, still get an empty table. A new `options_fts` FTS5
+  index covers option names and descriptions
+- `packages.outputs` is now filled in from the outputs of jobs that built at
+  the promoted commit (`main_program` is still empty)
+
 ### Post-build hooks
 
 - `EKA_BUILD_LOG_PATH` now points at the drv's real build log
