@@ -1,6 +1,6 @@
 // GiteaService - CI integration with Gitea instances
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -12,14 +12,15 @@ use crate::gitea::GiteaClient;
 use crate::gitea::types::GiteaTask;
 use crate::graph::GraphServiceHandle;
 use crate::metrics::ChangeSummaryMetrics;
+use crate::scheduler::IngressTask;
 use crate::services::{AsyncService, TaskJournal};
 
 mod auto_merge;
 mod change_summary;
 mod checks;
 mod dependency_gate;
+mod forge;
 pub mod helpers;
-pub mod jobsets;
 
 /// GiteaService handles CI integration with Gitea instances
 ///
@@ -37,10 +38,10 @@ pub struct GiteaService {
     /// Tracks change-summary check run IDs per commit
     #[allow(dead_code)]
     change_summary_checks: Mutex<HashMap<String, i64>>,
-    /// Dedups change-summary tasks: only one pending per commit SHA
-    change_summary_pending: Mutex<HashSet<String>>,
-    /// Graph handle for rebuild impact analysis
+    /// Graph handle for rebuild impact analysis and build dispatch
     graph_handle: GraphServiceHandle,
+    /// Queues the builds of pull request jobsets
+    ingress_sender: Option<mpsc::Sender<IngressTask>>,
     /// Optional metrics for observability
     change_summary_metrics: Option<Arc<ChangeSummaryMetrics>>,
     /// Gitea API clients per domain (self-hosted instances)
@@ -56,6 +57,7 @@ impl GiteaService {
         graph_handle: GraphServiceHandle,
         change_summary_metrics: Option<Arc<ChangeSummaryMetrics>>,
         gitea_configs: &HashMap<String, crate::config::GiteaInstanceConfig>,
+        ingress_sender: Option<mpsc::Sender<IngressTask>>,
     ) -> Result<Self> {
         let (gitea_sender, gitea_receiver) = mpsc::channel(100);
 
@@ -95,8 +97,8 @@ impl GiteaService {
             configure_checks: Mutex::new(HashMap::new()),
             eval_checks: Mutex::new(HashMap::new()),
             change_summary_checks: Mutex::new(HashMap::new()),
-            change_summary_pending: Mutex::new(HashSet::new()),
             graph_handle,
+            ingress_sender,
             change_summary_metrics,
             gitea_clients: Mutex::new(gitea_clients),
             journal: TaskJournal::new(pool, "gitea"),
@@ -154,23 +156,7 @@ impl GiteaService {
                 )
                 .await
             },
-            GiteaTask::CreateJobSet {
-                ci_info,
-                name,
-                jobs,
-                config_json,
-            } => {
-                jobsets::create_job_set(
-                    ci_info,
-                    name,
-                    jobs,
-                    config_json.as_deref(),
-                    &self.db_service.pool,
-                    &self.gitea_sender,
-                    &self.change_summary_pending,
-                )
-                .await
-            },
+            GiteaTask::Forge { ci_info, task } => self.handle_forge_task(ci_info, task).await,
             GiteaTask::CreateCIConfigureGate { ci_info } => {
                 let Some(client) = self.get_client(&ci_info.domain).await else {
                     warn!("No Gitea client for domain {}", ci_info.domain);

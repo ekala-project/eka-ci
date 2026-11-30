@@ -116,6 +116,7 @@ impl GitHubService {
             owner: jobset_info.owner.clone(),
             repo_name: jobset_info.repo_name.clone(),
             branch: None,
+            forge: Default::default(),
         };
 
         // Check if this is a grouped (dotted) attr path

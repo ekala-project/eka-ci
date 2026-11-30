@@ -296,96 +296,12 @@ impl GitHubService {
 
         // Dispatch build requests for all new/changed packages
         if let Some(ingress_sender) = &self.ingress_sender {
-            debug!(
-                "Dispatching {} ingress EvalRequests for new/changed packages",
-                changed_jobs.len(),
-            );
-            let drv_ids: Vec<_> = changed_jobs
-                .iter()
-                .map(|j| std::sync::Arc::new(j.drv_path.clone()))
-                .collect();
-
-            // First dispatch deps of changed packages for substitution
-            // checking. These were inserted into the graph by batch_traverse
-            // but their state is still Queued — the ingress needs to check
-            // if they're cached so is_buildable works for the changed packages.
-            let mut dispatched_deps = std::collections::HashSet::new();
-            for drv_id in &drv_ids {
-                let shared_id = match crate::graph_compat::to_shared_drv_id(drv_id) {
-                    Ok(id) => id,
-                    Err(_) => continue,
-                };
-                if let Some(node) = self.graph_handle.get_node(&shared_id) {
-                    for dep in node.dependencies.iter() {
-                        if dispatched_deps.insert(dep.clone()) {
-                            if let Ok(server_dep) = crate::graph_compat::to_server_drv_id(dep) {
-                                if let Err(e) = ingress_sender
-                                    .send(crate::scheduler::IngressTask::EvalRequest(
-                                        std::sync::Arc::new(server_dep),
-                                    ))
-                                    .await
-                                {
-                                    warn!("Failed to send dep IngressTask: {:?}", e);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            debug!(
-                "Dispatched {} unique dep EvalRequests for changed packages",
-                dispatched_deps.len(),
-            );
-
-            // Then dispatch the changed packages themselves
-            for drv_id in &drv_ids {
-                if let Err(e) = ingress_sender
-                    .send(crate::scheduler::IngressTask::EvalRequest(
-                        std::sync::Arc::clone(drv_id),
-                    ))
-                    .await
-                {
-                    warn!(
-                        "Failed to send IngressTask for {}: {:?}",
-                        drv_id.store_path(),
-                        e
-                    );
-                    break;
-                }
-            }
-
-            // Periodically re-dispatch changed packages to catch
-            // those whose deps complete progressively through builds.
-            // Each round re-runs dry_run_realise which detects newly
-            // available deps from completed builds.
-            let sender = ingress_sender.clone();
-            crate::services::spawn_logged("re-dispatch-loop", async move {
-                for round in 0..30 {
-                    tokio::time::sleep(std::time::Duration::from_secs(180)).await;
-                    let mut any_queued = false;
-                    for drv_id in &drv_ids {
-                        // EvalRequest re-runs dry_run_realise which
-                        // picks up newly available deps from builds
-                        if sender
-                            .send(crate::scheduler::IngressTask::EvalRequest(
-                                std::sync::Arc::clone(drv_id),
-                            ))
-                            .await
-                            .is_ok()
-                        {
-                            any_queued = true;
-                        }
-                    }
-                    if !any_queued {
-                        break;
-                    }
-                    tracing::debug!(
-                        "Re-dispatch round {} for {} changed packages",
-                        round + 1,
-                        drv_ids.len()
-                    );
-                }
-            });
+            crate::scheduler::dispatch_changed_builds(
+                &self.graph_handle,
+                ingress_sender,
+                &changed_jobs,
+            )
+            .await;
         }
 
         Ok(())

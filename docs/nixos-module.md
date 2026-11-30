@@ -434,8 +434,10 @@ settings.github_apps = [{
 **Default:** `[]`
 
 Gitea and GitLab support is experimental: webhooks (`/gitea/webhook`, `/gitlab/webhook`) are
-accepted and pull/merge requests are recorded, but no builds, statuses or change summaries
-are produced yet.
+accepted and pull/merge requests are evaluated, built and reported as commit statuses, and
+`@eka-ci merge` merges them once builds pass, but change summaries and approval-based
+auto-merge are not available yet. See [GitLab](gitlab-setup.md) and
+[Gitea](gitea-setup.md).
 
 Each entry has a `domain` (without protocol) and a `token`. The server requires the token
 in the generated config, and `null` values are dropped, so an entry with `token = null`

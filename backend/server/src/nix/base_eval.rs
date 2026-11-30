@@ -7,9 +7,9 @@
 //! already been dispatched; otherwise it evaluates the base itself and sends
 //! its `CreateJobSet` before evaluating the head.
 //!
-//! Ordering relies on the GitHub service processing tasks FIFO: a base
+//! Ordering relies on the forge service processing tasks FIFO: a base
 //! `CreateJobSet` sent before the head's is inserted before the head is
-//! diffed.
+//! diffed. Base and head of one change request share a forge.
 
 use std::sync::Arc;
 
@@ -17,7 +17,8 @@ use anyhow::{Context, Result};
 use tracing::{info, warn};
 
 use super::{EvalJob, EvalService};
-use crate::github::{CICheckInfo, GitHubTask};
+use crate::forge::router::JobsetRequest;
+use crate::github::CICheckInfo;
 use crate::nix::NixEvalDrv;
 
 /// Where to evaluate a PR head's base commit for the same job.
@@ -86,18 +87,14 @@ impl EvalService {
         eval_job: &EvalJob,
         jobs: Vec<NixEvalDrv>,
     ) -> Result<()> {
-        let gh_sender = self
-            .github_sender
-            .as_ref()
-            .context("github sender missing")?;
-        gh_sender
-            .send(GitHubTask::CreateJobSet {
-                ci_check_info: Arc::new(base_ci_info.clone()),
-                name: eval_job.name.clone(),
-                jobs,
-                config_json: eval_job.config_json.clone(),
-                selected_jobs: None,
-            })
+        let request = JobsetRequest {
+            name: eval_job.name.clone(),
+            jobs,
+            config_json: eval_job.config_json.clone(),
+            selected_jobs: None,
+        };
+        self.forges
+            .create_jobset(&Arc::new(base_ci_info.clone()), request)
             .await?;
         self.dispatched_base_jobsets
             .lock()

@@ -1,4 +1,4 @@
-pub mod comment_command;
+mod merge_request;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,13 +26,23 @@ struct MergeRequestAttributes {
     title: String,
     state: String,
     #[serde(rename = "source_branch")]
-    #[allow(dead_code)]
     source_branch: String,
     #[serde(rename = "target_branch")]
     target_branch: String,
     #[serde(rename = "last_commit")]
     last_commit: Commit,
     action: Option<String>,
+    /// Previous head; only present on `update` events that pushed commits.
+    #[serde(default)]
+    oldrev: Option<String>,
+    /// Source project (differs from the target project for forks).
+    #[serde(default)]
+    source: Option<SourceProject>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SourceProject {
+    path_with_namespace: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,12 +131,19 @@ pub async fn handle_webhook_payload(
     gitlab_sender: mpsc::Sender<GitLabTask>,
     db_service: DbService,
     channels: Arc<HashMap<String, ChannelConfig>>,
+    require_approval: bool,
 ) {
     debug!("Received GitLab webhook event: {}", event_type);
 
     match event_type {
         "Merge Request Hook" => {
-            if let Err(e) = handle_merge_request_event(payload, gitlab_sender, db_service).await {
+            let context = MergeRequestContext {
+                git_sender: &git_sender,
+                gitlab_sender,
+                db_service,
+                require_approval,
+            };
+            if let Err(e) = handle_merge_request_event(payload, context).await {
                 warn!("Failed to handle merge request event: {:?}", e);
             }
         },
@@ -150,12 +167,26 @@ pub async fn handle_webhook_payload(
     }
 }
 
-async fn handle_merge_request_event(
-    payload: serde_json::Value,
+/// What a merge request event needs besides its payload.
+struct MergeRequestContext<'a> {
+    git_sender: &'a mpsc::Sender<GitTask>,
     gitlab_sender: mpsc::Sender<GitLabTask>,
     db_service: DbService,
+    require_approval: bool,
+}
+
+async fn handle_merge_request_event(
+    payload: serde_json::Value,
+    context: MergeRequestContext<'_>,
 ) -> anyhow::Result<()> {
+    let MergeRequestContext {
+        git_sender,
+        gitlab_sender,
+        db_service,
+        require_approval,
+    } = context;
     let event: MergeRequestPayload = serde_json::from_value(payload)?;
+    merge_request::maybe_queue_evaluation(&event, require_approval, git_sender).await?;
 
     let domain = extract_domain(&event.project.web_url);
     let project_id = event.project.id;
@@ -224,7 +255,9 @@ async fn handle_note_event(
     };
 
     // Check if this is a merge command
-    if let Some(command) = comment_command::parse_comment_command(&event.object_attributes.note) {
+    if let Some(command) =
+        crate::forge::comment_command::parse_comment_command(&event.object_attributes.note)
+    {
         let domain = extract_domain(&event.project.web_url);
 
         info!(

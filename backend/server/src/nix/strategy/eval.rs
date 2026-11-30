@@ -5,12 +5,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tracing::{debug, info, warn};
 
 use super::{RebuildPlan, RebuildSelection, SelectionInput, repo_roots, select_direct_referrers};
 use crate::db::github::BaseJobOutputs;
-use crate::github::{CICheckInfo, GitHubTask};
+use crate::forge::router::JobsetRequest;
+use crate::github::CICheckInfo;
 use crate::nix::{EvalJob, EvalService, NixEvalDrv};
 
 /// The base commit is evaluated just before the head, but its jobset is
@@ -139,52 +140,34 @@ impl EvalService {
     ) -> Result<()> {
         self.open_eval_gate(ci_info, name).await?;
         let summary = plan.summary();
-        self.github_sender()?
-            .send(GitHubTask::CreateJobSet {
-                ci_check_info: Arc::clone(ci_info),
-                name: name.to_string(),
-                jobs,
-                config_json,
-                selected_jobs: plan.into_selected(),
-            })
-            .await?;
+        let request = JobsetRequest {
+            name: name.to_string(),
+            jobs,
+            config_json,
+            selected_jobs: plan.into_selected(),
+        };
+        self.forges.create_jobset(ci_info, request).await?;
         self.complete_eval_gate(ci_info, name, summary).await
     }
 
-    /// Create the `eka-ci / eval / {name}` check run.
+    /// Open the eval gate: the `eka-ci / eval / {name}` check run on
+    /// GitHub, the `ekaci/eval/{name}` commit status elsewhere.
     pub(in crate::nix) async fn open_eval_gate(
         &self,
         ci_info: &Arc<CICheckInfo>,
         name: &str,
     ) -> Result<()> {
-        self.github_sender()?
-            .send(GitHubTask::CreateCIEvalJob {
-                ci_check_info: Arc::clone(ci_info),
-                job_title: name.to_string(),
-            })
-            .await?;
-        Ok(())
+        self.forges.eval_gate_open(ci_info, name).await
     }
 
-    /// Complete the eval check run successfully; `summary` becomes its output.
+    /// Complete the eval gate successfully; `summary` becomes the check
+    /// run's output on GitHub.
     pub(in crate::nix) async fn complete_eval_gate(
         &self,
         ci_info: &Arc<CICheckInfo>,
         name: &str,
         summary: Option<String>,
     ) -> Result<()> {
-        self.github_sender()?
-            .send(GitHubTask::CompleteCIEvalJob {
-                ci_check_info: Arc::clone(ci_info),
-                job_name: name.to_string(),
-                conclusion: octocrab::params::checks::CheckRunConclusion::Success.into(),
-                summary,
-            })
-            .await?;
-        Ok(())
-    }
-
-    fn github_sender(&self) -> Result<&tokio::sync::mpsc::Sender<GitHubTask>> {
-        self.github_sender.as_ref().context("github sender missing")
+        self.forges.eval_gate_complete(ci_info, name, summary).await
     }
 }

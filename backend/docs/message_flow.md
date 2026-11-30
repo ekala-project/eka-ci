@@ -34,7 +34,21 @@ EKA-CI uses an **actor-based message passing architecture** where services commu
 | **UnixService** | `backend/server/src/client.rs` | `ekaci` CLI socket | CLI requests | GitTask, RepoTask, EvalTask, IngressTask |
 | **gRPC server** (experimental, opt-in `[grpc]`) | `backend/server/src/grpc/` | Builder self-registration (`Join`, `OpenTunnel`) | gRPC calls from builders | `BuilderRegistry` entries only; no messages to other services |
 
-> **Note:** GitLab and Gitea services (`GitLabTask`, `GiteaTask`) follow the same pattern as GitHubService but are **experimental**: webhooks are accepted and MR/PR rows stored, but builds, statuses and change summaries do not work end to end yet.
+> **GitLab and Gitea (experimental).** A merge/pull request webhook sends
+> `GitTask::ForgeCheckout(ChangeRequest)`. From there the pipeline is shared:
+> `RepoTask::ReadGitHub` and the `EvalService` carry a `CICheckInfo` whose
+> `forge` field names the forge, and report gates and jobsets through
+> `ForgeSenders` (`server/src/forge/router.rs`). For GitHub these become
+> `GitHubTask`s (check runs); for GitLab/Gitea they become
+> `GitLabTask::Forge` / `GiteaTask::Forge` carrying a forge-neutral
+> `ForgeTask` (`PostStatus`, `CreateJobSet`). Forge jobsets live in
+> `GitHubJobSets`/`Job` like GitHub's, plus a `ForgeJobSetTarget` row; the
+> `RecorderService` posts the final `ekaci/build/{job}` commit status when such
+> a jobset concludes (`forge::jobset::report_concluded_jobsets`). Posting a
+> successful build status makes the forge service queue its own
+> `CheckAutoMerge` for the open MR/PR of that head, which merges a pending
+> `@eka-ci merge` once every head jobset succeeded. Fork
+> MRs/PRs are not built while `require_approval` is enabled (the default).
 
 ## Message Types
 
@@ -678,7 +692,7 @@ RecorderTask
 
 ### Current Gaps
 
-1. **GitLab/Gitea Support** - Experimental: webhooks are accepted, but builds, statuses and change summaries do not work end to end. Gate creation and check run logic is GitHub-centric.
+1. **GitLab/Gitea Support** - Experimental: MR/PR evaluation and commit statuses go through the shared pipeline, but checks, skills, flake outputs, passthru.tests, per-package statuses, change summaries, the eval reconciler and channel promotion are still GitHub-only.
 
 2. **No Central State Validation** - State transitions are scattered across services. Consider adding a `StateValidator` to enforce legal transitions and catch bugs.
 

@@ -1,14 +1,12 @@
 # GitLab Setup Guide (Experimental)
 
-> **Experimental.** GitLab support is not functional end to end yet. Eka CI accepts and
-> verifies GitLab webhooks and records merge requests, but it does **not** evaluate or
-> build merge requests, and it reports no commit statuses or change summaries to GitLab.
-> Because nothing is built, `@eka-ci merge` requests are recorded but never complete.
-> Release-channel promotion is GitHub-only. Use [GitHub](github-app-setup.md) for
-> production CI.
+> **Experimental.** Eka CI evaluates and builds GitLab merge requests and reports the results
+> as commit statuses, but several features are still GitHub-only: change-summary
+> comments, custom checks, AI review skills, per-package statuses, the eval
+> reconciler, release-channel promotion and approval-based auto-merge. While
+> `require_approval` is enabled (the default), MRs from forks are not built. Use [GitHub](github-app-setup.md) for production CI.
 
-This page describes the configuration that exists today, so you can wire up a GitLab
-instance ahead of full support.
+This page describes how to wire up a GitLab instance and what works today.
 
 ## What works today
 
@@ -16,9 +14,10 @@ instance ahead of full support.
 |---|---|
 | Webhook endpoint `/gitlab/webhook` with `X-Gitlab-Token` verification | Works |
 | Merge request events: the MR is stored | Works |
-| Note (comment) events: `@eka-ci merge [method\|cancel]` is parsed and queued | Works, but no merge can complete |
-| Evaluating and building merge requests | Not implemented |
-| Commit statuses, change-summary comments | Not implemented |
+| Note (comment) events: `@eka-ci merge [method\|cancel]` merges once the MR head built | Works |
+| Evaluating and building merge requests | Works (fork MRs are skipped while `require_approval` is on) |
+| Commit statuses (`ekaci/configure`, `ekaci/eval/{job}`, `ekaci/build/{job}`) | Works |
+| Change-summary comments | Not implemented |
 | Release channels | GitHub only |
 
 ## Step 1: Create an access token
@@ -103,12 +102,34 @@ Repositories use the same `.ekaci/config.json` as on GitHub; see
 }
 ```
 
-The file is not yet acted on for GitLab merge requests.
+## Merge request evaluation
+
+Eka CI evaluates the MR head on these merge request actions:
+
+- **open** - start CI for a new MR
+- **update** with new commits (the hook carries `oldrev`) - rebuild
+- **reopen** - restart CI when the MR is reopened
+
+Other updates (title, labels, approvals) do not re-evaluate.
+
+## Commit statuses
+
+Eka CI posts these statuses on the head commit:
+
+| Context | Meaning |
+|---------|---------|
+| `ekaci/configure` | `.ekaci/config.json` was read |
+| `ekaci/eval/{job}` | the job evaluated without errors |
+| `ekaci/build/{job}` | every new or changed package of the job built |
+
+`ekaci/build/{job}` stays pending while builds run and turns to success or failure once
+every build of the job concluded. Require the contexts you care about in your branch
+protection settings.
 
 ## Comment commands
 
-The comment syntax matches [GitHub](pr-commands.md), with two differences: on GitLab the
-comment must **start** with the command, and matching is case-sensitive (lowercase).
+The comment syntax matches [GitHub](pr-commands.md); every forge uses the same parser,
+so the mention may start any line of the comment and matching is case-insensitive.
 
 ```
 @eka-ci merge
@@ -118,6 +139,14 @@ comment must **start** with the command, and matching is case-sensitive (lowerca
 
 `merge`, `squash` and `rebase` are accepted methods. There are no `retry`, `cancel`
 (build) or `status` commands.
+
+`@eka-ci merge` is accepted from users with at least the Developer role, or from a
+maintainer of every changed package. It is pinned to the MR head at the time of the
+comment (a later push cancels it) and merges once every `ekaci/build/{job}` status of
+that head succeeded. MRs that change no package are not merged. The method is checked
+against the project's merge settings, but GitLab merges with the project's configured
+method. Approval-based auto-merge (merging once package maintainers approve) cannot be
+enabled for GitLab yet.
 
 ## Troubleshooting
 

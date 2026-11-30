@@ -23,7 +23,18 @@ impl RecorderWorker {
         use build_event::*;
         use {DrvBuildResult as DBR, DrvBuildState as DBS};
 
-        let Some(github_sender) = &self.github_sender else {
+        // GitLab/Gitea jobsets report a commit status once concluded.
+        if task.result.is_terminal() {
+            let jobset_ids: Vec<i64> = job_infos.iter().map(|j| j.jobset_id).collect();
+            crate::forge::jobset::report_concluded_jobsets(
+                &self.db_service,
+                &self.forges,
+                &jobset_ids,
+            )
+            .await;
+        }
+
+        let Some(github_sender) = &self.forges.github else {
             return Ok(());
         };
 

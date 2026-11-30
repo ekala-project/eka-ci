@@ -17,6 +17,7 @@ pub mod client;
 pub mod config;
 pub mod db;
 pub mod dependency_comparison;
+pub mod forge;
 pub mod git;
 pub mod gitea;
 pub mod github;
