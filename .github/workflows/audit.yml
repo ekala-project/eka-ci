@@ -3,6 +3,10 @@ name: RustSec security audit
 on:
   schedule:
     - cron: "0 0 * * *" # daily
+  push:
+    paths:
+      - 'backend/**/Cargo.toml'
+      - 'backend/Cargo.lock'
 
 jobs:
   audit:

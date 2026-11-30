@@ -1,0 +1,35 @@
+name: Quint spec
+
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - 'spec/**'
+      - '.github/workflows/spec.yml'
+  pull_request:
+    branches: [ master ]
+    paths:
+      - 'spec/**'
+      - '.github/workflows/spec.yml'
+
+jobs:
+  spec:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+    - name: Install Quint
+      run: npm install -g @informalsystems/quint@0.33.1
+    - name: Typecheck
+      run: quint typecheck spec/ekaci.qnt
+    - name: Tests
+      run: quint test spec/ekaci.qnt --main ekaci_test --match ".*_test"
+    - name: Invariants
+      run: |
+        for inv in inv_building_implies_deps_done inv_transitive_failure_has_blocker \
+                   inv_max_two_attempts inv_build_queue_not_terminal; do
+          quint run spec/ekaci.qnt --main ekaci --invariant "$inv" \
+            --max-steps 50 --max-samples 1000
+        done

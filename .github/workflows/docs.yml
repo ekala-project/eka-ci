@@ -5,11 +5,15 @@ on:
     branches: [master]
     paths:
       - 'docs/**'
+      - 'nix/module.nix'
+      - 'nix/option-docs.nix'
       - '.github/workflows/docs.yml'
   pull_request:
     branches: [master]
     paths:
       - 'docs/**'
+      - 'nix/module.nix'
+      - 'nix/option-docs.nix'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
