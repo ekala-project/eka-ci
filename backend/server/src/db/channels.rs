@@ -343,8 +343,7 @@ mod tests {
             .unwrap();
         let err = insert_evaluating(cid(), "sha-b", "tgt", &db.pool)
             .await
-            .err()
-            .expect("expected UNIQUE violation");
+            .expect_err("expected UNIQUE violation");
         let msg = format!("{err:?}");
         assert!(msg.contains("UNIQUE") || msg.contains("constraint"));
     }

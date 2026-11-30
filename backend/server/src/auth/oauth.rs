@@ -193,6 +193,8 @@ async fn exchange_code(config: &OAuthConfig, code: String) -> Result<String, Str
 }
 
 /// Handle /auth/me - get current user info
+// Axum handlers idiomatically return `Result<_, Response>`.
+#[allow(clippy::result_large_err)]
 pub async fn handle_me(
     user: AuthUser,
     State(state): State<AppState>,

@@ -140,7 +140,7 @@ pub fn test_drv(name: &str, system: &str) -> Drv {
 
 /// Insert a test drv into the database.
 pub async fn insert_test_drv(db: &DbService, drv: &Drv) -> Result<()> {
-    db.insert_drvs_and_references(&[drv.clone()], &[])
+    db.insert_drvs_and_references(std::slice::from_ref(drv), &[])
         .await
         .context("Failed to insert test drv")
 }

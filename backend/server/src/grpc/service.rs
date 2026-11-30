@@ -35,6 +35,12 @@ pub struct BuilderGrpcService {
     builders: Arc<Mutex<HashMap<String, ConnectedBuilder>>>,
 }
 
+impl Default for BuilderGrpcService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BuilderGrpcService {
     pub fn new() -> Self {
         Self {

@@ -135,6 +135,8 @@ pub(super) async fn admin_reject_request_handler(
 /// Ensure the authenticated user can modify builds for the given derivation:
 /// either an admin, or a maintainer of every attr path the derivation is
 /// associated with via `Job` rows.
+// Returns a ready-made axum `Response` as the error, matching handler conventions.
+#[allow(clippy::result_large_err)]
 async fn ensure_drv_maintainer_access(
     auth_user: &AuthUser,
     drv_path: &str,

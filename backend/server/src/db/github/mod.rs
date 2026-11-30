@@ -368,7 +368,7 @@ mod tests {
         use std::str::FromStr;
 
         // Create multiple test drvs and eval_drvs
-        let drv_paths = vec![
+        let drv_paths = [
             "/nix/store/1fr8b3xlygv2a64ff7fq7564j4sxv4lc-package1.drv",
             "/nix/store/2fr8b3xlygv2a64ff7fq7564j4sxv4lc-package2.drv",
             "/nix/store/3fr8b3xlygv2a64ff7fq7564j4sxv4lc-package3.drv",

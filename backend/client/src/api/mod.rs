@@ -311,7 +311,7 @@ impl ApiClient {
             println!(
                 "{:<6} {:<20} {:<14} {:>6} {:>6} {:>6} {:>6} {:>6}",
                 j.jobset_id,
-                &j.job_name,
+                j.job_name,
                 &j.sha[..12.min(j.sha.len())],
                 j.completed_success_drvs,
                 j.completed_failure_drvs + j.transitive_failure_drvs + j.failed_retry_drvs,

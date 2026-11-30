@@ -46,7 +46,7 @@ fn handle_response(response: ClientResponse) {
             print_info(info);
         },
         r::Ack(was_successful) => {
-            println!("Queued Successfully: {}", &was_successful);
+            println!("Queued Successfully: {}", was_successful);
         },
         r::DrvStatus(info) => {
             print_drv_status(info);
@@ -58,8 +58,8 @@ fn handle_response(response: ClientResponse) {
 }
 
 fn print_info(info: t::InfoResponse) {
-    println!("Server status: {:?}", &info.status);
-    println!("EkaCI server version: {:?}", &info.version);
+    println!("Server status: {:?}", info.status);
+    println!("EkaCI server version: {:?}", info.version);
 }
 
 fn print_drv_status(result: Result<t::DrvStatusResponse, String>) {
@@ -68,7 +68,7 @@ fn print_drv_status(result: Result<t::DrvStatusResponse, String>) {
             eprintln!("Error: {}", error);
         },
         Ok(drv) => {
-            println!("Drv: {:?}", &drv.drv_path);
+            println!("Drv: {:?}", drv.drv_path);
             println!("Status: {:?}", drv.status);
 
             // Display failed dependencies if present

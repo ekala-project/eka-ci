@@ -185,7 +185,7 @@ pub async fn fail_ci_eval_job(
     // Create a concise description with error count
     // Full error details would need to be posted as an MR comment (future work)
     let description = if errors.len() == 1 {
-        format!("Evaluation failed: {}", &errors[0].attr)
+        format!("Evaluation failed: {}", errors[0].attr)
     } else {
         format!("Evaluation failed with {} errors", errors.len())
     };

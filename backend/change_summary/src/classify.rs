@@ -71,6 +71,16 @@ impl JobDrvRow {
     }
 }
 
+/// Raw `(name, drv_path, pname, version, license_json, maintainers_json)` row.
+type RawJobDrvRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 /// Load `(Job.name, Drv)` rows for a single jobset.
 ///
 /// Returns an empty vec if `jobset_id` does not exist (consistent with the
@@ -79,14 +89,7 @@ pub async fn load_job_drv_rows(
     pool: &Pool<Sqlite>,
     jobset_id: i64,
 ) -> anyhow::Result<Vec<JobDrvRow>> {
-    let rows: Vec<(
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let rows: Vec<RawJobDrvRow> = sqlx::query_as(
         r#"
             SELECT j.name, d.drv_path, d.pname, d.version, d.license_json, d.maintainers_json
             FROM Job j

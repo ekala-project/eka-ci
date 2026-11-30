@@ -276,7 +276,7 @@ fn job_rows<'a>(
         .filter_map(|job| {
             let drv_id = DrvId::from_str(&job.drv_path).ok()?;
             let difference = match base_map.get(job.attr.as_str()) {
-                Some(base_drv_path) if *base_drv_path == drv_id.to_string() => return None,
+                Some(base_drv_path) if *base_drv_path == &*drv_id => return None,
                 Some(_) => 1, // Changed (different drv for same attr)
                 None => 0,    // New (attr doesn't exist in base)
             };

@@ -149,7 +149,7 @@ async fn build_and_collect_outputs(
                         .filter(|l| !l.is_empty())
                         .map(|p| ("out".to_string(), p.to_string()))
                         .collect();
-                    if done % 100 == 0 || done == total {
+                    if done.is_multiple_of(100) || done == total {
                         let fail_count = failed.load(Ordering::Relaxed);
                         eprint!(
                             "\r   [{done}/{total}] {} built, {} failed",
@@ -162,7 +162,7 @@ async fn build_and_collect_outputs(
                 _ => {
                     failed.fetch_add(1, Ordering::Relaxed);
                     let fail_count = failed.load(Ordering::Relaxed);
-                    if done % 100 == 0 || done == total {
+                    if done.is_multiple_of(100) || done == total {
                         eprint!(
                             "\r   [{done}/{total}] {} built, {} failed",
                             done - fail_count,

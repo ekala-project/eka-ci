@@ -211,7 +211,7 @@ impl EvictionCandidateSelector {
             .collect();
 
         // Sort by age descending (oldest first)
-        tier_candidates.sort_by(|a, b| b.age.cmp(&a.age));
+        tier_candidates.sort_by_key(|c| std::cmp::Reverse(c.age));
 
         // Take up to limit
         tier_candidates.truncate(limit);
@@ -268,8 +268,7 @@ mod tests {
                 other => other,
             })
             .collect();
-        let padded_hash: String = std::iter::repeat('0')
-            .take(HASH_LEN - sanitized.len())
+        let padded_hash: String = std::iter::repeat_n('0', HASH_LEN - sanitized.len())
             .chain(sanitized.chars())
             .collect();
         let drv_path = format!("{}-test.drv", padded_hash);

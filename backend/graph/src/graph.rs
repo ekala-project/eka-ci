@@ -220,7 +220,7 @@ impl BuildGraph {
 
         // Check if all dependencies are successfully completed
         node.dependencies.iter().all(|dep_id| {
-            self.nodes.peek(dep_id).map_or(false, |dep| {
+            self.nodes.peek(dep_id).is_some_and(|dep| {
                 dep.build_state == DrvBuildState::Completed(DrvBuildResult::Success)
             })
         })
@@ -548,8 +548,7 @@ mod tests {
                 other => other,
             })
             .collect();
-        let padded_hash: String = std::iter::repeat('0')
-            .take(HASH_LEN - sanitized.len())
+        let padded_hash: String = std::iter::repeat_n('0', HASH_LEN - sanitized.len())
             .chain(sanitized.chars())
             .collect();
         let drv_path = format!("{}-test.drv", padded_hash);
@@ -697,7 +696,7 @@ mod tests {
         graph.add_edge(id_b.clone(), id_c.clone());
 
         // From C we should reach C, B, A
-        let reachable = graph.reverse_reachable_from_set(&[id_c.clone()]);
+        let reachable = graph.reverse_reachable_from_set(std::slice::from_ref(&id_c));
         assert_eq!(reachable.len(), 3);
         assert!(reachable.contains(&id_a));
         assert!(reachable.contains(&id_b));
@@ -804,7 +803,7 @@ mod tests {
         let graph = BuildGraph::new(1000);
         let phantom =
             DrvId::from_str("/nix/store/00000000000000000000000000000099-phantom.drv").unwrap();
-        let radii = graph.blast_radius_per_seed(&[phantom.clone()]);
+        let radii = graph.blast_radius_per_seed(std::slice::from_ref(&phantom));
         assert_eq!(radii.get(&phantom).copied(), Some(0));
     }
 

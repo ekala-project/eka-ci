@@ -147,6 +147,8 @@ impl DrvBuildResult {
     /// Handy helper that allows processing the build result in a more functional style using
     /// [map][Result::map], [map_err][Result::map_err], [map_or_else][Result::map_or_else] and
     /// the like.
+    // Intentionally carries no error payload; callers only branch on success/failure.
+    #[allow(clippy::result_unit_err)]
     pub fn as_result(&self) -> Result<(), ()> {
         match self {
             DrvBuildResult::Success => Ok(()),
