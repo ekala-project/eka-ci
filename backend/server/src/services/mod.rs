@@ -61,6 +61,12 @@ pub async fn start_services(config: Config) -> Result<()> {
         .context("failed to seed admins from config")?;
     if !config.admins.is_empty() {
         info!("Seeded {} admin(s) from config", config.admins.len());
+    } else if config.require_approval {
+        warn!(
+            "require_approval is enabled (the default) but no [[admins]] are configured: PRs \
+             only build for users already approved in the database. Add [[admins]] or set \
+             require_approval = false."
+        );
     }
 
     // Prune stale RebuildImpactCache rows on startup. The cache is a

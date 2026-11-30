@@ -58,8 +58,9 @@ struct ConfigCli {
     #[arg(long)]
     pub config_file: Option<PathBuf>,
 
-    /// Require approval before allowing jobset creation for PRs. Defaults to false.
-    /// When enabled, only GitHub users in the ApprovedUsers table can trigger builds.
+    /// Require approval before allowing jobset creation for PRs. Defaults to true.
+    /// When enabled, only GitHub users in the ApprovedUsers table (including
+    /// `[[admins]]`) can trigger builds.
     #[arg(long)]
     pub require_approval: Option<bool>,
 
@@ -1598,7 +1599,7 @@ impl Config {
             require_approval: args
                 .require_approval
                 .or(file.require_approval)
-                .unwrap_or(false),
+                .unwrap_or(true),
             merge_queue_require_approval: args
                 .merge_queue_require_approval
                 .or(file.merge_queue_require_approval)
@@ -1978,12 +1979,12 @@ mod clamp_timeout_tests {
         assert!((HOOK_TIMEOUT_MIN_S..=HOOK_TIMEOUT_MAX_S).contains(&default_hook_timeout()));
     }
 
-    #[test]
-    fn bounds_are_consistent() {
+    // Bounds consistency is checked at compile time.
+    const _: () = {
         assert!(BUILD_NO_OUTPUT_TIMEOUT_MIN_S < BUILD_NO_OUTPUT_TIMEOUT_MAX_S);
         assert!(BUILD_MAX_DURATION_MIN_S < BUILD_MAX_DURATION_MAX_S);
         assert!(HOOK_TIMEOUT_MIN_S < HOOK_TIMEOUT_MAX_S);
-    }
+    };
 }
 
 #[cfg(test)]

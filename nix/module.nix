@@ -656,8 +656,11 @@ let
       };
       require_approval = mkOption {
         type = types.bool;
-        default = false;
-        description = "Require maintainer approval before building PRs from external contributors.";
+        default = true;
+        description = ''
+          Only build PRs whose author is on the approved-users list (which
+          includes {option}`settings.admins`). Disable to build every PR.
+        '';
       };
       merge_queue_require_approval = mkOption {
         type = types.bool;
