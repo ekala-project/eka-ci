@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 
 /// Context for permission checking (re-exported from cache_permissions)
 pub use crate::cache_permissions::PermissionContext;
-use crate::cache_permissions::matches_glob_pattern;
+use crate::cache_permissions::{matches_glob_pattern, repo_matches_any};
 use crate::config::GitHubAppConfig;
 
 /// Check if a repository/branch is allowed to use a specific GitHub App
@@ -20,7 +20,7 @@ pub fn check_github_app_permission(
     // Check repository allowlist
     if !permissions.allowed_repos.is_empty() {
         let repo_full_name = context.repo_full_name();
-        if !permissions.allowed_repos.contains(&repo_full_name) {
+        if !repo_matches_any(&repo_full_name, &permissions.allowed_repos) {
             bail!(
                 "Repository {} is not allowed to use GitHub App {}",
                 repo_full_name,

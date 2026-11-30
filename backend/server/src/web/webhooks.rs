@@ -210,7 +210,11 @@ pub(super) async fn handle_gitlab_webhook(
                 },
             };
 
-            if token != secret.expose() {
+            // Constant-time comparison: the secret is shared with the
+            // GitHub/Gitea HMAC key, so a timing leak here would expose it.
+            let matches: bool =
+                subtle::ConstantTimeEq::ct_eq(token.as_bytes(), secret.expose().as_bytes()).into();
+            if !matches {
                 warn!("GitLab webhook token verification failed");
                 return (StatusCode::UNAUTHORIZED, "").into_response();
             }

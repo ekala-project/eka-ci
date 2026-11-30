@@ -223,14 +223,7 @@ impl HookExecutor {
         // without ever going through a shell, so metacharacters in
         // arg values (backticks, pipes, redirections, semicolons,
         // newlines, etc.) remain literal bytes in that `argv[i]`.
-        let expanded: Vec<String> = command
-            .iter()
-            .enumerate()
-            .map(|(idx, arg)| {
-                expand_vars(arg, env_vars)
-                    .with_context(|| format!("failed to expand hook argv[{idx}]: {arg:?}"))
-            })
-            .collect::<Result<_>>()?;
+        let expanded = expand_argv(command, env_vars)?;
 
         debug!(
             program = %expanded[0],
@@ -245,6 +238,7 @@ impl HookExecutor {
         let mut cmd = Command::new(&expanded[0]);
         cmd.args(&expanded[1..])
             .env_clear()
+            .envs(passthrough_env())
             .envs(env_vars.iter())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -333,6 +327,35 @@ fn extract_drv_hash(drv_path: &str) -> String {
         .unwrap_or(drv_path)
         .trim_end_matches(".drv")
         .to_string()
+}
+
+/// Expand every argv element. An element that is exactly `$OUT_PATHS` or
+/// `${OUT_PATHS}` becomes one argument per output path, so commands like
+/// `nix copy --to <dest> $OUT_PATHS` work for multi-output derivations
+/// (store paths never contain spaces).
+fn expand_argv(command: &[String], env: &HashMap<String, String>) -> Result<Vec<String>> {
+    let mut expanded = Vec::with_capacity(command.len());
+    for (idx, arg) in command.iter().enumerate() {
+        if idx > 0 && (arg == "$OUT_PATHS" || arg == "${OUT_PATHS}") {
+            if let Some(paths) = env.get("OUT_PATHS") {
+                expanded.extend(paths.split_whitespace().map(str::to_string));
+                continue;
+            }
+        }
+        let value = expand_vars(arg, env)
+            .with_context(|| format!("failed to expand hook argv[{idx}]: {arg:?}"))?;
+        expanded.push(value);
+    }
+    Ok(expanded)
+}
+
+/// Non-secret variables inherited from the server so hook tools (`nix`,
+/// `cachix`, `attic`) can find their helpers and per-user state.
+fn passthrough_env() -> Vec<(String, String)> {
+    ["PATH", "HOME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+        .collect()
 }
 
 /// Build environment variables for the hook
@@ -610,6 +633,32 @@ mod tests {
     }
 
     // --- expand_vars ---
+
+    #[test]
+    fn expand_argv_splits_out_paths() {
+        let env = env_with(&[("OUT_PATHS", "/nix/store/a /nix/store/b")]);
+        let cmd: Vec<String> = ["nix", "copy", "--to", "s3://c", "$OUT_PATHS"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            expand_argv(&cmd, &env).unwrap(),
+            [
+                "nix",
+                "copy",
+                "--to",
+                "s3://c",
+                "/nix/store/a",
+                "/nix/store/b"
+            ]
+        );
+        // Embedded in a larger argument it stays a single argument.
+        let cmd = vec!["echo".to_string(), "out=$OUT_PATHS".to_string()];
+        assert_eq!(
+            expand_argv(&cmd, &env).unwrap(),
+            ["echo", "out=/nix/store/a /nix/store/b"]
+        );
+    }
 
     #[test]
     fn expand_noop_for_plain_text() {

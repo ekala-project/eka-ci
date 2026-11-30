@@ -63,10 +63,32 @@ impl RecorderWorker {
         })
     }
 
+    /// Build a cache-permission context for each distinct jobset in `job_infos`.
+    async fn permission_contexts(
+        &self,
+        job_infos: &[crate::db::github::JobInfo],
+    ) -> anyhow::Result<Vec<crate::cache_permissions::PermissionContext>> {
+        let mut jobset_ids: Vec<i64> = job_infos.iter().map(|j| j.jobset_id).collect();
+        jobset_ids.sort_unstable();
+        jobset_ids.dedup();
+
+        let mut contexts = Vec::with_capacity(jobset_ids.len());
+        for jobset_id in jobset_ids {
+            if let Some(info) = self.db_service.get_jobset_by_id(jobset_id).await? {
+                contexts.push(crate::cache_permissions::PermissionContext {
+                    repo_owner: info.owner,
+                    repo_name: info.repo_name,
+                    branch: info.branch,
+                });
+            }
+        }
+        Ok(contexts)
+    }
+
     /// Execute post-build hooks for a successfully built drv
     /// This resolves cache references from job config and checks permissions
     pub(super) async fn execute_hooks_for_drv(&self, drv_id: &drv_id::DrvId) -> anyhow::Result<()> {
-        use crate::cache_permissions::{PermissionContext, check_cache_permission};
+        use crate::cache_permissions::check_cache_permission_any;
         use crate::hooks::types::HookContext;
 
         // Return early if no hook sender configured
@@ -109,12 +131,9 @@ impl RecorderWorker {
             .await?
             .ok_or_else(|| anyhow::anyhow!("Jobset not found"))?;
 
-        // Build permission context from jobset info
-        let permission_context = PermissionContext {
-            repo_owner: jobset_info.owner.clone(),
-            repo_name: jobset_info.repo_name.clone(),
-            branch: None, // TODO: Extract branch info from jobset if available
-        };
+        // One permission context per jobset referencing this drv: a push is
+        // allowed if any of them (e.g. a tracking-branch eval) is allowed.
+        let permission_contexts = self.permission_contexts(&job_infos).await?;
 
         // Resolve cache IDs to cache configs and check permissions
         let mut hooks = Vec::new();
@@ -132,10 +151,10 @@ impl RecorderWorker {
             };
 
             // Check if this repo/branch is allowed to use this cache
-            if let Err(e) = check_cache_permission(cache_config, &permission_context) {
+            if let Err(e) = check_cache_permission_any(cache_config, &permission_contexts) {
                 warn!(
                     "Permission denied for cache '{}' in {}/{}: {}",
-                    cache_id, permission_context.repo_owner, permission_context.repo_name, e
+                    cache_id, jobset_info.owner, jobset_info.repo_name, e
                 );
                 continue;
             }
