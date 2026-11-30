@@ -3,11 +3,11 @@
 mod auto_merge;
 mod change_summary;
 mod dependency_gate;
+mod forge;
 mod helpers;
-mod jobsets;
 mod statuses;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -20,6 +20,7 @@ use crate::gitlab::GitLabClient;
 use crate::gitlab::types::GitLabTask;
 use crate::graph::GraphServiceHandle;
 use crate::metrics::ChangeSummaryMetrics;
+use crate::scheduler::IngressTask;
 use crate::services::{AsyncService, TaskJournal};
 
 /// GitLabService handles CI integration with GitLab instances
@@ -34,10 +35,10 @@ pub struct GitLabService {
     configure_statuses: Mutex<HashMap<String, i64>>,
     /// Tracks eval job status IDs per (commit, job_name)
     eval_statuses: Mutex<HashMap<(String, String), i64>>,
-    /// Dedups change-summary tasks: only one pending per commit SHA
-    change_summary_pending: Mutex<HashSet<String>>,
-    /// Graph handle for rebuild impact analysis
+    /// Graph handle for rebuild impact analysis and build dispatch
     graph_handle: GraphServiceHandle,
+    /// Queues the builds of merge request jobsets
+    ingress_sender: Option<mpsc::Sender<IngressTask>>,
     /// Optional metrics for observability
     change_summary_metrics: Option<Arc<ChangeSummaryMetrics>>,
     /// GitLab API clients per domain (self-hosted instances)
@@ -51,6 +52,7 @@ impl GitLabService {
         graph_handle: GraphServiceHandle,
         change_summary_metrics: Option<Arc<ChangeSummaryMetrics>>,
         gitlab_configs: &HashMap<String, crate::config::GitLabInstanceConfig>,
+        ingress_sender: Option<mpsc::Sender<IngressTask>>,
     ) -> Result<Self> {
         let (gitlab_sender, gitlab_receiver) = mpsc::channel(100);
 
@@ -85,8 +87,8 @@ impl GitLabService {
             gitlab_receiver: Some(gitlab_receiver),
             configure_statuses: Mutex::new(HashMap::new()),
             eval_statuses: Mutex::new(HashMap::new()),
-            change_summary_pending: Mutex::new(HashSet::new()),
             graph_handle,
+            ingress_sender,
             change_summary_metrics,
             gitlab_clients: Mutex::new(gitlab_clients),
             journal: TaskJournal::new(pool, "gitlab"),
@@ -139,23 +141,7 @@ impl GitLabService {
                 )
                 .await
             },
-            GitLabTask::CreateJobSet {
-                ci_info,
-                name,
-                jobs,
-                config_json,
-            } => {
-                jobsets::create_job_set(
-                    ci_info,
-                    name,
-                    jobs,
-                    config_json.as_deref(),
-                    &self.db_service.pool,
-                    &self.gitlab_sender,
-                    &self.change_summary_pending,
-                )
-                .await
-            },
+            GitLabTask::Forge { ci_info, task } => self.handle_forge_task(ci_info, task).await,
             GitLabTask::CreateCIConfigureGate { ci_info } => {
                 let Some(client) = self.get_client(&ci_info.domain).await else {
                     warn!("No GitLab client for domain {}", ci_info.domain);

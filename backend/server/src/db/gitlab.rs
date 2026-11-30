@@ -467,81 +467,30 @@ pub async fn get_merge_request_row(
     Ok(mr)
 }
 
-/// Get all changed package attribute paths for a merge request
+/// Attribute paths of the new or changed packages built for the merge
+/// request's head (see [`crate::db::forge::head_changed_packages`]).
 pub async fn get_mr_changed_packages(
     domain: &str,
     project_id: i64,
     mr_iid: i64,
     pool: &Pool<Sqlite>,
 ) -> Result<Vec<String>> {
-    // Get the MR's head_sha jobset
-    let jobset_id: Option<i64> = sqlx::query_scalar(
-        "SELECT gjs.ROWID FROM GitLabMergeRequests mr
-         JOIN GitLabJobSets gjs ON mr.head_sha = gjs.sha
-         WHERE mr.domain = ? AND mr.project_id = ? AND mr.mr_iid = ?
-         AND gjs.domain = ? AND gjs.project_id = ?
-         LIMIT 1",
-    )
-    .bind(domain)
-    .bind(project_id)
-    .bind(mr_iid)
-    .bind(domain)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-
-    let Some(jobset_id) = jobset_id else {
-        return Ok(vec![]);
-    };
-
-    // Get all unique attribute paths from job_difference for this jobset
-    let attr_paths: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT attr_path FROM job_difference
-         WHERE jobset = ?
-         ORDER BY attr_path",
-    )
-    .bind(jobset_id)
-    .fetch_all(pool)
-    .await?;
-
-    Ok(attr_paths)
+    let jobsets =
+        crate::db::forge::gitlab_mr_head_jobsets(domain, project_id, mr_iid, pool).await?;
+    crate::db::forge::head_changed_packages(&jobsets, pool).await
 }
 
-/// Check if the merge request's head commit has successfully built
+/// Whether every head jobset of the merge request concluded without a new
+/// or changed package failing.
 pub async fn mr_head_build_succeeded(
     domain: &str,
     project_id: i64,
     mr_iid: i64,
     pool: &Pool<Sqlite>,
 ) -> Result<bool> {
-    let jobset_id: Option<i64> = sqlx::query_scalar(
-        "SELECT gjs.ROWID FROM GitLabMergeRequests mr
-         JOIN GitLabJobSets gjs ON mr.head_sha = gjs.sha
-         WHERE mr.domain = ? AND mr.project_id = ? AND mr.mr_iid = ?
-         AND gjs.domain = ? AND gjs.project_id = ?
-         LIMIT 1",
-    )
-    .bind(domain)
-    .bind(project_id)
-    .bind(mr_iid)
-    .bind(domain)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-
-    let Some(jobset_id) = jobset_id else {
-        return Ok(false);
-    };
-
-    if !crate::db::github::all_jobs_concluded(jobset_id, pool).await? {
-        return Ok(false);
-    }
-
-    if crate::db::github::jobset_has_new_or_changed_failures(jobset_id, pool).await? {
-        return Ok(false);
-    }
-
-    Ok(true)
+    let jobsets =
+        crate::db::forge::gitlab_mr_head_jobsets(domain, project_id, mr_iid, pool).await?;
+    crate::db::forge::head_build_succeeded(&jobsets, pool).await
 }
 
 /// Mark a merge request as merged

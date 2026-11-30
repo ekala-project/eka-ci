@@ -259,6 +259,7 @@ pub(super) async fn handle_gitlab_webhook(
             gitlab_sender.clone(),
             state.db_service,
             state.channels,
+            state.require_approval,
         )
         .await;
     } else {
@@ -382,6 +383,7 @@ pub(super) async fn handle_gitea_webhook(
             gitea_sender.clone(),
             state.db_service,
             state.channels,
+            state.require_approval,
         )
         .await;
     } else {

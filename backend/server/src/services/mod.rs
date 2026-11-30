@@ -137,6 +137,10 @@ pub async fn start_services(config: Config) -> Result<()> {
     // forward messages into the real eval channel below.
     let (github_eval_sender, github_eval_receiver) = channel::<EvalTask>(100);
 
+    // GitLab and Gitea queue merge/pull request builds through the same
+    // ingress bridge as the GitHub service.
+    let forge_ingress_sender = github_ingress_sender.clone();
+
     // Create GitHubService
     let maybe_github_service = if let Some(ref github_apps) = maybe_github_apps {
         Some(
@@ -162,6 +166,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         graph_handle.clone(),
         Some(change_summary_metrics.clone()),
         &config.gitlab_instances,
+        Some(forge_ingress_sender.clone()),
     )
     .await?;
 
@@ -171,6 +176,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         graph_handle.clone(),
         Some(change_summary_metrics.clone()),
         &config.gitea_instances,
+        Some(forge_ingress_sender),
     )
     .await?
     .with_default_merge_method(config.default_merge_method.clone());
@@ -187,6 +193,16 @@ pub async fn start_services(config: Config) -> Result<()> {
     let maybe_github_sender = maybe_github_service.as_ref().map(|x| x.get_sender());
     let gitlab_sender = Some(gitlab_service.get_sender());
     let gitea_sender = Some(gitea_service.get_sender());
+    // Statuses are only routed to forges with configured instances.
+    let forge_senders = crate::forge::ForgeSenders {
+        github: maybe_github_sender.clone(),
+        gitlab: gitlab_sender
+            .clone()
+            .filter(|_| !config.gitlab_instances.is_empty()),
+        gitea: gitea_sender
+            .clone()
+            .filter(|_| !config.gitea_instances.is_empty()),
+    };
 
     // Wrap cache configs in Arc for sharing across services
     let cache_configs = Arc::new(config.caches.clone());
@@ -223,7 +239,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         db_service.clone(),
         config.logs_dir.clone(),
         config.remote_builders,
-        maybe_github_sender.clone(),
+        forge_senders.clone(),
         config.build_no_output_timeout_seconds,
         config.build_max_duration_seconds,
         websocket_sender,
@@ -268,7 +284,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         eval_sender.clone(),
         eval_receiver,
         db_service.clone(),
-        maybe_github_sender.clone(),
+        forge_senders.clone(),
         graph_command_sender.clone(),
         Some(nix_eval_metrics),
         eval_sandbox,
@@ -321,7 +337,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         eval_sender.clone(),
         Some(check_sender.clone()),
         skill_sender.clone(),
-        maybe_github_sender.clone(),
+        forge_senders.clone(),
         db_service.clone(),
     )?;
     let repo_sender = repo_service.get_sender();

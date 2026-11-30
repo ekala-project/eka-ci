@@ -24,7 +24,7 @@ pub(in crate::gitea::service) async fn handle_process_merge_command(
     db_service: &DbService,
     gitea_sender: &tokio::sync::mpsc::Sender<GiteaTask>,
 ) -> Result<()> {
-    use crate::gitea::webhook::comment_command::{CommentCommand, parse_comment_command};
+    use crate::forge::comment_command::{CommentCommand, parse_comment_command};
 
     // Re-parse rather than carrying a typed command
     let Some(cmd) = parse_comment_command(body) else {
@@ -59,7 +59,7 @@ pub(in crate::gitea::service) async fn handle_process_merge_command(
                 comment_id,
                 requester_id,
                 requester_login,
-                method.as_deref(),
+                method.map(|m| m.as_str()),
                 comment_created_at,
                 db_service,
                 gitea_sender,

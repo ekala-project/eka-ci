@@ -143,6 +143,33 @@ pub async fn add_git_worktree<P: AsRef<Path>>(
     .await
 }
 
+/// Resolve the commit a remote branch points at, without fetching.
+///
+/// Used when a webhook names a branch but not its tip (GitLab merge
+/// request hooks carry no target-branch SHA).
+pub async fn ls_remote_branch(repo: &GitRepo, branch: &str) -> Result<String> {
+    let reference = format!("refs/heads/{branch}");
+    let url = repo.checkout_url();
+    let args = ["ls-remote", "--", url.as_str(), reference.as_str()];
+    let out = run_git(None, args, GIT_FETCH_TIMEOUT, "ls-remote").await?;
+    if !out.status.success() {
+        bail!(
+            "git ls-remote of {} failed: {}",
+            url,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    parse_ls_remote(&String::from_utf8_lossy(&out.stdout), &reference)
+        .with_context(|| format!("branch {branch} not found on {url}"))
+}
+
+fn parse_ls_remote(stdout: &str, reference: &str) -> Option<String> {
+    stdout.lines().find_map(|line| {
+        let (sha, name) = line.split_once('\t')?;
+        (name == reference && is_object_id(sha)).then(|| sha.to_string())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -152,6 +179,24 @@ mod tests {
 
     use super::*;
     use crate::{GitProtocol, GitWorkspace};
+
+    #[test]
+    fn parse_ls_remote_picks_exact_branch() {
+        let sha = "8a38a44ef6546e011692fdcfc146e2c612600a80";
+        let out = format!(
+            "{}\trefs/heads/main-old\n{sha}\trefs/heads/main\n",
+            "1".repeat(40)
+        );
+        assert_eq!(
+            parse_ls_remote(&out, "refs/heads/main").as_deref(),
+            Some(sha)
+        );
+        assert_eq!(parse_ls_remote(&out, "refs/heads/dev"), None);
+        assert_eq!(
+            parse_ls_remote("garbage\trefs/heads/main", "refs/heads/main"),
+            None
+        );
+    }
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = StdCommand::new("git")

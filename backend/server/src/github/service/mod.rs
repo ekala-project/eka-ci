@@ -331,6 +331,7 @@ mod tests {
                 owner: "o".into(),
                 repo_name: "r".into(),
                 branch: None,
+                forge: Default::default(),
             }),
             job: "core-pkgs".into(),
         };

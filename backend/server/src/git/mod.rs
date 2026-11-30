@@ -9,7 +9,10 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+mod forge_checkout;
+
 use crate::ci::{BaseCheckout, RepoTask};
+use crate::forge::ChangeRequest;
 use crate::github::CICheckInfo;
 use crate::services::{AsyncService, TaskJournal};
 
@@ -33,6 +36,9 @@ pub enum GitTask {
         #[serde(default)]
         branch: Option<String>,
     },
+    /// Checkout a GitLab merge request or Gitea pull request (base and
+    /// head) for evaluation.
+    ForgeCheckout(Box<ChangeRequest>),
 }
 
 pub struct GitService {
@@ -91,6 +97,7 @@ impl AsyncService<GitTask> for GitService {
                     owner,
                     repo_name,
                     branch,
+                    forge: Default::default(),
                 };
                 let repo_task = RepoTask::ReadGitHub {
                     repo_path: workspace.worktree_path(),
@@ -98,6 +105,9 @@ impl AsyncService<GitTask> for GitService {
                     base: None,
                 };
                 self.repo_sender.send(repo_task).await?;
+            },
+            GitTask::ForgeCheckout(cr) => {
+                forge_checkout::checkout_change_request(&cr, &self.repo_sender).await?;
             },
             GitTask::GitHubCheckout(pr) => {
                 let repo_full_name = pr

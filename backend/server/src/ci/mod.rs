@@ -12,6 +12,7 @@ use tracing::{debug, warn};
 
 use crate::checks::types::CheckTask;
 use crate::db::DbService;
+use crate::forge::ForgeSenders;
 use crate::github::{CICheckInfo, GitHubTask};
 use crate::nix::{EvalJob, EvalTask};
 use crate::services::{AsyncService, TaskJournal};
@@ -107,7 +108,7 @@ pub struct RepoReader {
     eval_sender: mpsc::Sender<EvalTask>,
     check_sender: Option<mpsc::Sender<CheckTask>>,
     skill_sender: Option<mpsc::Sender<SkillTask>>,
-    github_sender: Option<mpsc::Sender<GitHubTask>>,
+    forges: ForgeSenders,
     db_service: DbService,
     journal: TaskJournal<RepoTask>,
 }
@@ -117,7 +118,7 @@ impl RepoReader {
         eval_sender: mpsc::Sender<EvalTask>,
         check_sender: Option<mpsc::Sender<CheckTask>>,
         skill_sender: Option<mpsc::Sender<SkillTask>>,
-        github_sender: Option<mpsc::Sender<GitHubTask>>,
+        forges: ForgeSenders,
         db_service: DbService,
     ) -> anyhow::Result<Self> {
         let (repo_sender, repo_receiver) = mpsc::channel(1000);
@@ -129,7 +130,7 @@ impl RepoReader {
             eval_sender,
             check_sender,
             skill_sender,
-            github_sender,
+            forges,
             db_service,
             journal: TaskJournal::new(pool, "repo"),
         })
@@ -174,8 +175,9 @@ impl RepoReader {
             }
 
             // Process checks
+            // Check runs (checks, skills, flake outputs) are GitHub-only.
             if let Some(check_sender) = &self.check_sender {
-                if let Some(github_sender) = &self.github_sender {
+                if let Some(github_sender) = self.forges.github_for(ci_info) {
                     for (check_name, check_config) in config.checks {
                         summary.check_names.push(check_name.clone());
                         debug!("Processing check: {}", check_name);
@@ -222,7 +224,7 @@ impl RepoReader {
 
             // Process skills
             if let Some(skill_sender) = &self.skill_sender {
-                if let Some(github_sender) = &self.github_sender {
+                if let Some(github_sender) = self.forges.github_for(ci_info) {
                     if let Some(base_sha) = &ci_info.base_commit {
                         for (skill_name, skill_config) in &config.skills {
                             summary.skill_names.push(skill_name.clone());
@@ -279,7 +281,7 @@ impl RepoReader {
             }
             if let Some(flake_config) = config.flake {
                 if let Some(check_sender) = &self.check_sender {
-                    if let Some(github_sender) = &self.github_sender {
+                    if let Some(github_sender) = self.forges.github_for(ci_info) {
                         // Process flake checks if enabled
                         if flake_config.checks.enable {
                             debug!("Enumerating flake checks");
@@ -455,14 +457,7 @@ impl AsyncService<RepoTask> for RepoReader {
             } => {
                 // Wrap once so both gate tasks share the same refcounted payload.
                 let ci_info = std::sync::Arc::new(ci_info);
-                let configure_task = GitHubTask::CreateCIConfigureGate {
-                    ci_check_info: std::sync::Arc::clone(&ci_info),
-                };
-                let github_sender = self
-                    .github_sender
-                    .as_ref()
-                    .context("GitHub app was not instantiated")?;
-                github_sender.send(configure_task).await?;
+                self.forges.configure_gate_open(&ci_info).await?;
 
                 let summary = self
                     .process_github_repo_config(repo_path, &ci_info, base.as_deref())
@@ -471,11 +466,13 @@ impl AsyncService<RepoTask> for RepoReader {
                     crate::github::mark_head_evaluated(&ci_info, &self.db_service).await;
                 }
 
-                let finish_configure_task = GitHubTask::CompleteCIConfigureGate {
-                    ci_check_info: ci_info,
-                    summary: summary.to_markdown(),
-                };
-                github_sender.send(finish_configure_task).await?;
+                self.forges
+                    .configure_gate_complete(
+                        &ci_info,
+                        summary.to_markdown(),
+                        summary.job_names.len(),
+                    )
+                    .await?;
             },
         }
 

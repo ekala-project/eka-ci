@@ -21,8 +21,9 @@ that workflow with a small set of strong signals attached directly to each pull 
 ## What Eka CI provides
 
 - **GitHub App integration** — webhook-based event handling, check runs, merge queue support,
-  and fine-grained credential management. GitLab and Gitea support is experimental: webhooks
-  are accepted, but no builds or statuses are reported yet.
+  and fine-grained credential management. GitLab and Gitea support is experimental: merge/pull
+  requests are evaluated and built and results are reported as commit statuses, but change
+  summaries, auto-merge and release channels are GitHub-only.
 - **Nix-aware build orchestration** — dependency graph tracking with an LRU cache, multi-tier
   build queues, dedicated FOD queue, remote builders, and `requiredSystemFeatures` support.
 - **Binary cache integration** — S3, Cachix, and Attic, with credential sources ranging from

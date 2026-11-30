@@ -15,7 +15,7 @@ use super::recorder::{RecorderService, RecorderTask};
 use crate::channels::types::ChannelTask;
 use crate::config::RemoteBuilder;
 use crate::db::DbService;
-use crate::github::GitHubTask;
+use crate::forge::ForgeSenders;
 use crate::graph::{GraphCommand, GraphServiceHandle};
 use crate::hooks::HookExecutor;
 use crate::metrics::BuildMetrics;
@@ -66,7 +66,7 @@ impl SchedulerService {
         db_service: DbService,
         logs_dir: PathBuf,
         remote_builders: Vec<RemoteBuilder>,
-        github_sender: Option<mpsc::Sender<GitHubTask>>,
+        forges: ForgeSenders,
         build_no_output_timeout_seconds: u64,
         build_max_duration_seconds: u64,
         websocket_sender: Option<broadcast::Sender<ServerEvent>>,
@@ -100,7 +100,7 @@ impl SchedulerService {
         let buildability = ingress_service.buildability_queue();
         let (recorder_service, recorder_sender) = RecorderService::init(
             db_service.clone(),
-            github_sender,
+            forges,
             websocket_sender,
             graph_command_sender,
             graph_handle.clone(),

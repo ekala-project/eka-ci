@@ -435,6 +435,7 @@ async fn handle_request(request: ClientRequest, dispatch: DispatchChannels) -> C
                                 owner: jobset_info.owner.clone(),
                                 repo_name: jobset_info.repo_name.clone(),
                                 branch: None,
+                                forge: Default::default(),
                             }),
                             job_name: jobset_info.job.clone(),
                             conclusion: octocrab::params::checks::CheckRunConclusion::Success

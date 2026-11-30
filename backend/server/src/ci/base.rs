@@ -90,6 +90,7 @@ mod tests {
             owner: "owner".to_string(),
             repo_name: "repo".to_string(),
             branch: Some("master".to_string()),
+            forge: Default::default(),
         }
     }
 

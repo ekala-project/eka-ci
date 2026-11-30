@@ -22,7 +22,7 @@ pub(crate) async fn handle_process_merge_command(
     db_pool: &sqlx::Pool<sqlx::Sqlite>,
     gitlab_sender: &tokio::sync::mpsc::Sender<GitLabTask>,
 ) -> Result<()> {
-    use crate::gitlab::webhook::comment_command::{CommentCommand, parse_comment_command};
+    use crate::forge::comment_command::{CommentCommand, parse_comment_command};
 
     // Re-parse rather than carrying a typed command
     let Some(cmd) = parse_comment_command(body) else {
@@ -55,7 +55,7 @@ pub(crate) async fn handle_process_merge_command(
                 note_id,
                 requester_id,
                 requester_username,
-                method.as_deref(),
+                method.map(|m| m.as_str()),
                 note_created_at,
                 db_pool,
                 gitlab_sender,

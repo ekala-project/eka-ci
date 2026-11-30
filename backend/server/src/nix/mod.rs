@@ -37,7 +37,9 @@ use crate::ci::config::RebuildStrategy;
 use crate::db::DbService;
 use crate::db::model::drv::Drv;
 use crate::db::model::drv_id::DrvId;
-use crate::github::{CICheckInfo, GitHubTask};
+use crate::forge::ForgeSenders;
+use crate::forge::router::JobsetRequest;
+use crate::github::CICheckInfo;
 use crate::graph::GraphCommand;
 use crate::metrics::NixEvalMetrics;
 
@@ -77,7 +79,8 @@ pub struct EvalService {
     db_service: DbService,
     eval_sender: mpsc::Sender<EvalTask>,
     eval_receiver: Option<mpsc::Receiver<EvalTask>>,
-    github_sender: Option<mpsc::Sender<GitHubTask>>,
+    /// Where gates and jobsets are reported, per forge.
+    forges: ForgeSenders,
     graph_command_sender: mpsc::Sender<GraphCommand>,
     drv_map: Mutex<LruCache<DrvId, Drv>>,
     /// `(base sha, job name)` of base jobsets sent to the GitHub service,
@@ -96,7 +99,7 @@ impl EvalService {
         sender: mpsc::Sender<EvalTask>,
         receiver: mpsc::Receiver<EvalTask>,
         db_service: DbService,
-        github_sender: Option<mpsc::Sender<GitHubTask>>,
+        forges: ForgeSenders,
         graph_command_sender: mpsc::Sender<GraphCommand>,
         nix_eval_metrics: Option<Arc<NixEvalMetrics>>,
         eval_sandbox: sandbox::eval::EvalSandbox,
@@ -106,7 +109,7 @@ impl EvalService {
             db_service,
             eval_sender: sender,
             eval_receiver: Some(receiver),
-            github_sender,
+            forges,
             graph_command_sender,
             drv_map: Mutex::new(LruCache::new(NonZeroUsize::new(5000).unwrap())),
             dispatched_base_jobsets: Mutex::new(LruCache::new(NonZeroUsize::new(1000).unwrap())),
@@ -129,10 +132,13 @@ impl EvalService {
                 self.traverse_drvs(drv, &None).await?;
             },
             EvalTask::GithubJobPR((eval_job, ci_info)) => {
-                if self.github_sender.is_some() {
+                if self.forges.supports(&ci_info.forge) {
                     self.handle_github_job_pr(eval_job, ci_info).await?;
                 } else {
-                    warn!("GitHub service was never initialized, skipping task to create a jobset")
+                    warn!(
+                        "No service for forge {} was initialized, skipping task to create a jobset",
+                        ci_info.forge.domain()
+                    )
                 }
             },
             EvalTask::PassthruTests {
@@ -142,7 +148,7 @@ impl EvalService {
                 parent_job_name,
                 config_json,
             } => {
-                if self.github_sender.is_some() {
+                if self.forges.supports(&ci_info.forge) {
                     self.handle_passthru_tests(
                         file_path,
                         changed_attrs,
@@ -218,16 +224,9 @@ impl EvalService {
             eval_job.name,
             errors.len()
         );
-        let gh_sender = self
-            .github_sender
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("github sender missing"))?;
-        let fail_task = GitHubTask::FailCIEvalJob {
-            ci_check_info: std::sync::Arc::clone(ci_info),
-            job_name: eval_job.name.clone(),
-            errors,
-        };
-        gh_sender.send(fail_task).await?;
+        self.forges
+            .eval_gate_fail(ci_info, &eval_job.name, errors)
+            .await?;
         if ci_info.base_commit.is_none() {
             self.send_base_jobset(ci_info, eval_job, jobs).await?;
         } else {
@@ -252,19 +251,13 @@ impl EvalService {
         if ci_info.base_commit.is_none() {
             return self.send_base_jobset(ci_info, eval_job, jobs).await;
         }
-        let gh_sender = self
-            .github_sender
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("github sender missing"))?;
-        let gh_task = GitHubTask::CreateJobSet {
-            ci_check_info: std::sync::Arc::clone(ci_info),
+        let request = JobsetRequest {
             name: eval_job.name.to_string(),
             jobs,
             config_json: eval_job.config_json.clone(),
             selected_jobs,
         };
-        gh_sender.send(gh_task).await?;
-        Ok(())
+        self.forges.create_jobset(ci_info, request).await
     }
 
     async fn handle_passthru_tests(

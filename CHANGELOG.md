@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### GitLab and Gitea
+
+- Merge request (GitLab) and pull request (Gitea) events now start an
+  evaluation, like GitHub PRs: `open`/`reopen` and `update` with new
+  commits on GitLab, `opened`/`reopened`/`synchronized` on Gitea. Jobsets
+  are recorded and built through the same scheduler as GitHub jobsets.
+  Previously these events were only stored and never built
+- Results are reported as commit statuses on the head commit:
+  `ekaci/configure`, `ekaci/eval/{job}` and `ekaci/build/{job}`
+  (pending → success/failure). Gitea always uses its commit status API; it
+  has no check-runs API
+- While `require_approval` is enabled (the default), merge/pull requests
+  from forks are not built on GitLab and Gitea (there is no approval flow
+  for their users yet)
+- `@eka-ci merge` comments are parsed by one shared parser on every forge;
+  GitLab and Gitea now accept it on any line, case-insensitively, as GitHub
+  did. An unknown merge method falls back to the default instead of being
+  rejected
+- `@eka-ci merge` now merges GitLab MRs and Gitea PRs once every
+  `ekaci/build/{job}` of the head succeeded; a merge requested while
+  builds run completes when they finish. The merge gates find the
+  head's jobsets through `ForgeJobSetTarget`, not the legacy
+  `GitLabJobSets`/`GiteaJobSets` tables
+- Still experimental: change summaries, approval-based auto-merge,
+  custom checks and release channels remain GitHub-only
+- New migration adds the `ForgeJobSetTarget` table
+
 ## 0.2.0 — Unreleased
 
 ### Upgrade notes
