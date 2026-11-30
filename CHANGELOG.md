@@ -45,6 +45,23 @@
   permissions of the app owning the event's installation. Previously only
   one app (an arbitrary one, as the registry was a hash map) was used for
   everything. Single-app configs are unchanged
+- The GitHub App clients now respect GitHub's rate-limit headers, tracked
+  per app. After a 429, or a 403 carrying `retry-after` or
+  `x-ratelimit-remaining: 0`, all of that app's GitHub requests (REST and
+  GraphQL, from every caller) are held until `retry-after` or the window
+  reset, capped at 10 minutes per wait. A 403 without headers whose
+  message names a secondary rate limit backs off exponentially from 60s.
+  Previously a 429 was retried three times
+  immediately by octocrab and once more after a fixed 60s, and rate-limit
+  403s were not retried at all
+- When less than 10% of a budget (`core` or `graphql`) is left, requests
+  against it are spaced to spread the remainder over the rest of the
+  window; a response reporting the budget exhausted pauses requests until
+  the reset instead of sending ones that would fail
+- GitHub tasks rejected for rate limiting are retried up to 4 times within
+  the existing 30-minute task timeout; a task that still fails stays in the
+  task journal and is replayed on the next start, as before
+- The client's `User-Agent` is now `eka-ci/<version>` instead of `octocrab`
 
 ### Experimental features
 

@@ -72,8 +72,14 @@ pub struct GitHubService {
 /// creation, check-run resyncs) issue many rate-limited API calls.
 const GITHUB_TASK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// Rate limiter that enforces a minimum interval between API calls
-/// and provides retry-with-backoff for 429 responses.
+/// Attempts per task when GitHub rejects it for rate limiting. Each retry
+/// waits for the backoff GitHub asked for; the total is bounded by
+/// [`GITHUB_TASK_TIMEOUT`], after which the task stays journaled.
+const MAX_RATE_LIMITED_ATTEMPTS: u32 = 4;
+
+/// Rate limiter that enforces a minimum interval between API calls.
+/// GitHub's own limits (headers, 429/403 backoff) are enforced by the
+/// client's [`crate::github::rate_limit`] layer.
 pub(crate) struct ApiRateLimiter {
     min_interval: Duration,
     last_call: Mutex<tokio::time::Instant>,
@@ -97,23 +103,25 @@ impl ApiRateLimiter {
         }
         *last = tokio::time::Instant::now();
     }
-
-    /// Back off after a 429 response. Doubles the minimum interval
-    /// (up to 30s) and sleeps for the backoff duration.
-    async fn backoff_429(&self) {
-        warn!("GitHub API rate limit hit (429), backing off");
-        // Sleep for 60s on rate limit — GitHub's secondary rate
-        // limit resets within this window.
-        tokio::time::sleep(Duration::from_secs(60)).await;
-    }
 }
 
-/// Check if an octocrab error is a 429 rate limit response.
+/// Check if an error is a GitHub rate-limit rejection: a 429, or a 403
+/// whose message names a (primary or secondary) rate limit.
 pub(crate) fn is_rate_limited(err: &anyhow::Error) -> bool {
-    if let Some(octocrab::Error::GitHub { source, .. }) = err.downcast_ref::<octocrab::Error>() {
-        return source.status_code == http::StatusCode::TOO_MANY_REQUESTS;
-    }
-    false
+    err.chain()
+        .filter_map(|e| e.downcast_ref::<octocrab::Error>())
+        .any(|e| match e {
+            octocrab::Error::GitHub { source, .. } => {
+                is_rate_limit_status(source.status_code, &source.message)
+            },
+            _ => false,
+        })
+}
+
+fn is_rate_limit_status(status: http::StatusCode, message: &str) -> bool {
+    status == http::StatusCode::TOO_MANY_REQUESTS
+        || (status == http::StatusCode::FORBIDDEN
+            && message.to_ascii_lowercase().contains("rate limit"))
 }
 
 impl GitHubService {
@@ -243,14 +251,24 @@ impl AsyncService<GitHubTask> for GitHubService {
 
 impl GitHubService {
     async fn handle_task_with_retry(&self, task: &GitHubTask) -> Result<()> {
-        match self.handle_github_task(task).await {
-            Ok(()) => Ok(()),
-            Err(e) if is_rate_limited(&e) => {
-                self.rate_limiter.backoff_429().await;
-                // Retry once after backoff
-                self.handle_github_task(task).await
-            },
-            Err(e) => Err(e),
+        let mut attempt = 1;
+        loop {
+            match self.handle_github_task(task).await {
+                Err(e) if is_rate_limited(&e) && attempt < MAX_RATE_LIMITED_ATTEMPTS => {
+                    // The client layer already holds requests for any
+                    // backoff it saw in the headers; this covers 403s
+                    // recognised only by their message.
+                    let wait = self
+                        .github_apps
+                        .ensure_rate_limit_backoff(std::time::Instant::now());
+                    warn!(
+                        "GitHub task {} rate limited (attempt {attempt}), retrying in {wait:?}",
+                        task_variant_name(task)
+                    );
+                    attempt += 1;
+                },
+                result => return result,
+            }
         }
     }
 }
@@ -269,6 +287,25 @@ fn task_variant_name(task: &GitHubTask) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limit_status_classification() {
+        use http::StatusCode;
+        assert!(is_rate_limit_status(StatusCode::TOO_MANY_REQUESTS, ""));
+        assert!(is_rate_limit_status(
+            StatusCode::FORBIDDEN,
+            "You have exceeded a secondary rate limit. Please wait a few minutes."
+        ));
+        assert!(is_rate_limit_status(
+            StatusCode::FORBIDDEN,
+            "API rate limit exceeded for installation ID 1."
+        ));
+        assert!(!is_rate_limit_status(
+            StatusCode::FORBIDDEN,
+            "Resource not accessible by integration"
+        ));
+        assert!(!is_rate_limit_status(StatusCode::NOT_FOUND, "rate limit"));
+    }
 
     #[test]
     fn task_variant_name_strips_fields() {

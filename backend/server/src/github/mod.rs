@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::Context;
 use octocrab::Octocrab;
 use thiserror::Error;
@@ -6,12 +8,15 @@ use tracing::{info, warn};
 use crate::config::GitHubAppConfig;
 
 pub mod apps;
+mod http_client;
 pub(crate) mod output_limit;
+pub(crate) mod rate_limit;
 mod reconciler;
 pub mod service;
 mod webhook;
 
 pub use apps::{AppGate, GitHubApps};
+use rate_limit::RateLimitState;
 pub use reconciler::{ApprovalPolicy, Channels, EvalReconciler, mark_head_evaluated};
 pub use service::{CICheckInfo, GitHubService, GitHubTask, JobDifference};
 pub use webhook::handle_webhook_payload;
@@ -31,6 +36,8 @@ pub enum AppRegistrationError {
     InvalidPrivateKey(#[from] jsonwebtoken::errors::Error),
     #[error("")]
     Octocrab(#[source] Box<octocrab::Error>),
+    #[error("failed to build GitHub client")]
+    Client(#[source] anyhow::Error),
 }
 
 impl From<octocrab::Error> for AppRegistrationError {
@@ -93,23 +100,41 @@ async fn load_env_credentials() -> Result<(u64, String), AppRegistrationError> {
     Ok((app_id, private_key))
 }
 
+/// One registered GitHub App's client.
+pub struct AppClient {
+    /// Numeric GitHub App ID.
+    pub app_id: u64,
+    /// App-authenticated (JWT) client; installation clients derived from
+    /// it share its rate-limit state.
+    pub octocrab: Octocrab,
+    /// Rate-limit state of this app's client.
+    pub(crate) rate_limit: Arc<RateLimitState>,
+}
+
 /// Register one GitHub App, returning its numeric app ID and an
 /// app-authenticated (JWT) client.
 pub async fn register_app_from_config(
     config: Option<&GitHubAppConfig>,
-) -> Result<(u64, Octocrab), AppRegistrationError> {
+) -> Result<AppClient, AppRegistrationError> {
     let (app_id, private_key) = load_app_credentials(config).await?;
     let key = jsonwebtoken::EncodingKey::from_rsa_pem(private_key.as_bytes())?;
     // octocrab defaults to no timeouts at all: a response that never
     // arrives would block the (serial) GitHubService forever.
-    let octocrab = Octocrab::builder()
-        .app(app_id.into(), key)
-        .set_connect_timeout(Some(GITHUB_CONNECT_TIMEOUT))
-        .set_read_timeout(Some(GITHUB_IO_TIMEOUT))
-        .set_write_timeout(Some(GITHUB_IO_TIMEOUT))
-        .build()?;
+    let timeouts = http_client::Timeouts {
+        connect: GITHUB_CONNECT_TIMEOUT,
+        io: GITHUB_IO_TIMEOUT,
+    };
+    // Rate limits are per app (and installation), so each app tracks its
+    // own state rather than sharing one across apps.
+    let rate_limit = Arc::new(RateLimitState::new());
+    let octocrab = http_client::build_app_client(app_id.into(), key, timeouts, rate_limit.clone())
+        .map_err(AppRegistrationError::Client)?;
 
     info!("Successfully registered as GitHub app {app_id}");
 
-    Ok((app_id, octocrab))
+    Ok(AppClient {
+        app_id,
+        octocrab,
+        rate_limit,
+    })
 }

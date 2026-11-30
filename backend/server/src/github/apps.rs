@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use futures::stream::TryStreamExt;
@@ -19,7 +20,8 @@ use octocrab::Octocrab;
 use octocrab::models::{Installation, InstallationId};
 use tracing::{debug, info, warn};
 
-use super::{AppRegistrationError, register_app_from_config};
+use super::rate_limit::RateLimitState;
+use super::{AppClient, AppRegistrationError, register_app_from_config};
 use crate::config::GitHubAppConfig;
 use crate::github_permissions::{
     PermissionContext, check_github_app_permission, github_app_allows_repo,
@@ -38,9 +40,21 @@ struct RegisteredApp {
     config: Option<GitHubAppConfig>,
     /// App-authenticated (JWT) client.
     octocrab: Octocrab,
+    /// Rate-limit state shared by this app's clients.
+    rate_limit: Arc<RateLimitState>,
 }
 
 impl RegisteredApp {
+    fn new(id: String, config: Option<GitHubAppConfig>, client: AppClient) -> Self {
+        Self {
+            id,
+            app_id: client.app_id,
+            config,
+            octocrab: client.octocrab,
+            rate_limit: client.rate_limit,
+        }
+    }
+
     /// Whether this app may act on `owner/repo` (and `branch`, if given).
     fn permits(&self, owner: &str, repo: &str, branch: Option<&str>) -> bool {
         let Some(cfg) = &self.config else {
@@ -100,23 +114,13 @@ impl GitHubApps {
     ) -> Result<Option<Self>, AppRegistrationError> {
         let mut apps = Vec::new();
         if configs.is_empty() {
-            if let Some((app_id, octocrab)) = register_or_skip(None).await? {
-                apps.push(RegisteredApp {
-                    id: ENV_APP_ID.to_string(),
-                    app_id,
-                    config: None,
-                    octocrab,
-                });
+            if let Some(client) = register_or_skip(None).await? {
+                apps.push(RegisteredApp::new(ENV_APP_ID.to_string(), None, client));
             }
         }
         for cfg in configs {
-            if let Some((app_id, octocrab)) = register_or_skip(Some(&cfg)).await? {
-                apps.push(RegisteredApp {
-                    id: cfg.id.clone(),
-                    app_id,
-                    config: Some(cfg),
-                    octocrab,
-                });
+            if let Some(client) = register_or_skip(Some(&cfg)).await? {
+                apps.push(RegisteredApp::new(cfg.id.clone(), Some(cfg), client));
             }
         }
         Ok((!apps.is_empty()).then(|| Self::new(apps)))
@@ -209,6 +213,27 @@ impl GitHubApps {
             &context.repo_name,
             context.branch.as_deref(),
         ))
+    }
+
+    /// Ensure a rate-limit backoff is in effect after a task failed with a
+    /// rate-limit error the client layer could not classify (a 403 known
+    /// only by its message). The error does not say which app's client
+    /// received it, so the app whose client was most recently rejected
+    /// (403/429) is paused; if none was, every app is. Returns the wait.
+    pub(crate) fn ensure_rate_limit_backoff(&self, now: Instant) -> Duration {
+        let apps = &self.inner.apps;
+        let latest = apps
+            .iter()
+            .filter_map(|app| app.rate_limit.last_rejected().map(|at| (at, app)))
+            .max_by_key(|(at, _)| *at);
+        match latest {
+            Some((_, app)) => app.rate_limit.ensure_backoff(now),
+            None => apps
+                .iter()
+                .map(|app| app.rate_limit.ensure_backoff(now))
+                .max()
+                .unwrap_or_default(),
+        }
     }
 
     /// Pick `(app index, installation id)` for a repository: the first app
@@ -315,7 +340,7 @@ impl AppGate {
 /// Register one app, turning a credentials-loading failure into a warning.
 async fn register_or_skip(
     config: Option<&GitHubAppConfig>,
-) -> Result<Option<(u64, Octocrab)>, AppRegistrationError> {
+) -> Result<Option<AppClient>, AppRegistrationError> {
     match register_app_from_config(config).await {
         Ok(registered) => Ok(Some(registered)),
         // In dev environments there usually is no authentication, but the

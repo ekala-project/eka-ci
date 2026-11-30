@@ -26,6 +26,7 @@ fn app(id: &str, app_id: u64, permissions: GitHubAppPermissions) -> RegisteredAp
             permissions,
         }),
         octocrab: client(),
+        rate_limit: Arc::new(RateLimitState::new()),
     }
 }
 
@@ -129,6 +130,7 @@ async fn single_app_owns_unknown_installations() {
         app_id: 1,
         config: None,
         octocrab: client(),
+        rate_limit: Arc::new(RateLimitState::new()),
     }]);
     assert!(apps.record_installation(None, 100, "org"));
     assert_eq!(apps.app_index_for_installation(999).unwrap(), 0);
@@ -162,4 +164,35 @@ async fn event_permission_uses_owning_app() {
     assert!(event_permitted(Some(&apps), &configs, Some(999), &one_dev));
     assert!(event_permitted(None, &configs, None, &one_dev));
     assert!(!event_permitted(None, &HashMap::new(), None, &one_dev));
+}
+
+#[tokio::test]
+async fn rate_limit_backoff_pauses_only_the_rejected_app() {
+    use crate::github::rate_limit::RateLimitHeaders;
+    let a = app("a", 1, permissions(&[], &[]));
+    let b = app("b", 2, permissions(&[], &[]));
+    let (state_a, state_b) = (a.rate_limit.clone(), b.rate_limit.clone());
+    let apps = GitHubApps::new(vec![a, b]);
+    let now = Instant::now();
+    let headers = RateLimitHeaders::default();
+    state_b.observe(http::StatusCode::FORBIDDEN, &headers, now, 0);
+
+    let wait = apps.ensure_rate_limit_backoff(now);
+    assert!(!wait.is_zero());
+    assert_eq!(state_b.reserve("core", now), wait);
+    assert_eq!(state_a.reserve("core", now), Duration::ZERO);
+}
+
+#[tokio::test]
+async fn rate_limit_backoff_pauses_every_app_when_none_was_rejected() {
+    let apps = GitHubApps::new(vec![
+        app("a", 1, permissions(&[], &[])),
+        app("b", 2, permissions(&[], &[])),
+    ]);
+    let now = Instant::now();
+    let wait = apps.ensure_rate_limit_backoff(now);
+    assert!(!wait.is_zero());
+    for app in &apps.inner.apps {
+        assert_eq!(app.rate_limit.reserve("core", now), wait);
+    }
 }
