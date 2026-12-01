@@ -24,6 +24,9 @@ in
         start_all()
         machine.wait_for_unit("eka-ci")
         try:
+            # The unit is Type=simple, so it is "active" before the server
+            # has bound its socket.
+            machine.wait_for_file("/run/eka-ci/ekaci/ekaci.socket", timeout=60)
             machine.succeed("${pkgs.eka-ci}/bin/ekaci -s /run/eka-ci/ekaci/ekaci.socket info")
         except Exception:
             # If ping fails, dump service logs for debugging
