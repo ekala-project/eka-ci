@@ -228,7 +228,8 @@ pub async fn get_repository_jobsets(
         order
     );
 
-    let jobsets = sqlx::query_as(&query)
+    // `order` is a fixed ASC/DESC literal.
+    let jobsets = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(owner)
         .bind(repo_name)
         .bind(limit)

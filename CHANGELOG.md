@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Dependencies
+
+- Fix all open RustSec advisories (30 at the time), including the bundled
+  SQLite CVE, rustls/webpki certificate-validation issues, h2, quinn,
+  rmcp, url and zstd. sqlx moves to 0.9, rusqlite to 0.43, oauth2 to 5,
+  prometheus to 0.14, and the AWS Secrets Manager client drops its legacy
+  hyper 0.14 / rustls 0.21 HTTP client
+- The GitHub OAuth token exchange no longer follows redirects
+- The security-audit workflow can report its results (it lacked the
+  `checks: write` permission)
+
 ### Binary cache permissions
 
 - `allowed_repos` (for `[[caches]]` and `[[github_apps]]`) accepts glob

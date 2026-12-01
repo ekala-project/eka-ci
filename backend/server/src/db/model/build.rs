@@ -8,14 +8,11 @@
 //!
 //! During the build process several [`DrvBuildEvent`] entries are inserted into the database. The
 //! latest of these entries is the current build status.
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use sqlx::encode::IsNull;
-use sqlx::sqlite::SqliteArgumentValue;
 use sqlx::{Decode, Encode, FromRow, Sqlite, Type};
 
 use super::ForInsert;
@@ -126,12 +123,10 @@ impl DrvBuildCommand {
 impl<'q> Encode<'q, Sqlite> for DrvBuildCommand {
     fn encode_by_ref(
         &self,
-        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer<'q>,
+        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer,
     ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         let encoded = serde_json::to_string(self)?;
-        buf.push(SqliteArgumentValue::Text(Cow::Owned(encoded)));
-
-        Ok(IsNull::No)
+        <String as Encode<'q, Sqlite>>::encode(encoded, buf)
     }
 }
 

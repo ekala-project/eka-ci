@@ -119,7 +119,7 @@ mod job_difference_encoding {
     impl<'q> Encode<'q, Sqlite> for JobDifference {
         fn encode_by_ref(
             &self,
-            buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer<'q>,
+            buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer,
         ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
             <JobDifferenceRepr as Encode<'q, Sqlite>>::encode_by_ref(&self.into(), buf)
         }

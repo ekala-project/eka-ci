@@ -269,7 +269,8 @@ pub async fn snapshot_job_states_for_sha(
         placeholders
     );
 
-    let mut query = sqlx::query_as::<_, (String, DrvBuildState)>(&query_str)
+    // Only `?` placeholders are spliced in; values are bound.
+    let mut query = sqlx::query_as::<_, (String, DrvBuildState)>(sqlx::AssertSqlSafe(query_str))
         .bind(owner)
         .bind(repo)
         .bind(sha);

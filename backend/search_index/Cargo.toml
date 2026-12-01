@@ -8,6 +8,6 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-rusqlite = { version = "0.32", features = ["bundled", "column_decltype"] }
+rusqlite = { version = "0.43", features = ["bundled", "column_decltype"] }
 tempfile = "3"
 tokio = { version = "1.41.0", features = ["process", "fs"] }

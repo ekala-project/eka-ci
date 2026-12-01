@@ -7,7 +7,7 @@ edition = "2021"
 shared = { workspace = true }
 
 # For database operations (sqlx types used in trait bounds)
-sqlx = { version = "0.8.5", features = ["runtime-tokio", "sqlite"], default-features = false }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], default-features = false }
 
 # async-trait for defining async trait methods
 async-trait = "0.1"

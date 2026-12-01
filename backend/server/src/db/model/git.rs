@@ -1,10 +1,7 @@
 //! Database wrappers for various Git related types (mostly from `gitoxide`).
 
-use std::borrow::Cow;
-
 use bstr::ByteSlice;
 use sqlx::encode::IsNull;
-use sqlx::sqlite::SqliteArgumentValue;
 use sqlx::{Decode, Encode, Sqlite, Type};
 
 /// Wrapper around [`gix_url::Url`] that can be encoded and decoded from a SQlite database.
@@ -18,16 +15,14 @@ pub struct GitRepo(pub gix_url::Url);
 impl<'q> Encode<'q, Sqlite> for GitRepo {
     fn encode_by_ref(
         &self,
-        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer<'q>,
+        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer,
     ) -> Result<IsNull, sqlx::error::BoxDynError> {
         // Going through bstring keeps the password intact, directly calling `to_string` would
         // redact the password. This is preferrable because it ensures the roundtrip through the
         // database always works. This URL will come from the GitHub application in prod, so it
         // will not contain a password anyways.
         let url = self.0.to_bstring().to_str()?.to_owned();
-        buf.push(SqliteArgumentValue::Text(Cow::Owned(url)));
-
-        Ok(IsNull::No)
+        <String as Encode<'q, Sqlite>>::encode(url, buf)
     }
 }
 
@@ -58,12 +53,10 @@ pub struct GitCommit(pub gix_hash::ObjectId);
 impl<'q> Encode<'q, Sqlite> for GitCommit {
     fn encode_by_ref(
         &self,
-        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer<'q>,
+        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer,
     ) -> Result<IsNull, sqlx::error::BoxDynError> {
         let hex = self.0.to_hex().to_string();
-        buf.push(SqliteArgumentValue::Text(Cow::Owned(hex)));
-
-        Ok(IsNull::No)
+        <String as Encode<'q, Sqlite>>::encode(hex, buf)
     }
 
     fn size_hint(&self) -> usize {
