@@ -37,7 +37,7 @@ async fn get_meta_positions(
             placeholders
         );
 
-        let mut q = sqlx::query_as::<_, (String, Option<String>)>(&query);
+        let mut q = sqlx::query_as::<_, (String, Option<String>)>(sqlx::AssertSqlSafe(query));
         for drv_id in chunk {
             q = q.bind(drv_id.to_string());
         }

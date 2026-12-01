@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::ops::Deref;
 use std::path::Path;
@@ -6,7 +5,6 @@ use std::path::Path;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sqlx::encode::IsNull;
-use sqlx::sqlite::SqliteArgumentValue;
 use sqlx::{Decode, Encode, FromRow, Sqlite, Type};
 
 /// A derivation identifier of the form `hash-name.drv`.
@@ -185,23 +183,20 @@ impl TryFrom<&str> for DrvId {
 impl<'q> Encode<'q, Sqlite> for DrvId {
     fn encode_by_ref(
         &self,
-        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer<'q>,
+        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer,
     ) -> Result<IsNull, sqlx::error::BoxDynError> {
-        // Using `Cow::Borrowed` is not possible because &self does not necessarily outlive 'q.
-        buf.push(SqliteArgumentValue::Text(Cow::Owned(self.0.clone())));
-        Ok(IsNull::No)
+        <String as Encode<'q, Sqlite>>::encode(self.0.clone(), buf)
     }
 
     // Avoid the clone is `encode_by_ref` by overwriting the default impl of this method.
     fn encode(
         self,
-        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer<'q>,
+        buf: &mut <Sqlite as sqlx::Database>::ArgumentBuffer,
     ) -> Result<IsNull, sqlx::error::BoxDynError>
     where
         Self: Sized,
     {
-        buf.push(SqliteArgumentValue::Text(Cow::Owned(self.0)));
-        Ok(IsNull::No)
+        <String as Encode<'q, Sqlite>>::encode(self.0, buf)
     }
 
     fn size_hint(&self) -> usize {

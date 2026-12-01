@@ -8,8 +8,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use oauth2::basic::BasicClient;
 use oauth2::{
-    AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, RedirectUrl, Scope,
-    TokenResponse, TokenUrl,
+    AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointNotSet, EndpointSet,
+    RedirectUrl, Scope, TokenResponse, TokenUrl,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -40,25 +40,29 @@ impl OAuthConfig {
     }
 
     /// Create OAuth client
-    fn create_client(&self) -> Result<BasicClient, String> {
-        let client = BasicClient::new(
-            ClientId::new(self.client_id.clone()),
-            Some(ClientSecret::new(self.client_secret.expose().clone())),
-            AuthUrl::new("https://github.com/login/oauth/authorize".to_string())
-                .map_err(|e| format!("Invalid auth URL: {}", e))?,
-            Some(
+    fn create_client(&self) -> Result<GitHubOAuthClient, String> {
+        let client = BasicClient::new(ClientId::new(self.client_id.clone()))
+            .set_client_secret(ClientSecret::new(self.client_secret.expose().clone()))
+            .set_auth_uri(
+                AuthUrl::new("https://github.com/login/oauth/authorize".to_string())
+                    .map_err(|e| format!("Invalid auth URL: {}", e))?,
+            )
+            .set_token_uri(
                 TokenUrl::new("https://github.com/login/oauth/access_token".to_string())
                     .map_err(|e| format!("Invalid token URL: {}", e))?,
-            ),
-        )
-        .set_redirect_uri(
-            RedirectUrl::new(self.redirect_url.clone())
-                .map_err(|e| format!("Invalid redirect URL: {}", e))?,
-        );
+            )
+            .set_redirect_uri(
+                RedirectUrl::new(self.redirect_url.clone())
+                    .map_err(|e| format!("Invalid redirect URL: {}", e))?,
+            );
 
         Ok(client)
     }
 }
+
+/// GitHub OAuth client with the auth, token and redirect URLs set.
+type GitHubOAuthClient =
+    BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
 
 /// App state for OAuth handlers
 #[derive(Clone)]
@@ -174,9 +178,15 @@ async fn complete_login(
 /// Exchange an authorization code for a GitHub access token.
 async fn exchange_code(config: &OAuthConfig, code: String) -> Result<String, String> {
     let client = config.create_client()?;
+    // Redirects are disabled so the token request can't be bounced to
+    // another host (SSRF), as recommended by the oauth2 crate.
+    let http_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
     let token_result = client
         .exchange_code(AuthorizationCode::new(code))
-        .request_async(oauth2::reqwest::async_http_client)
+        .request_async(&http_client)
         .await
         .map_err(|e| format!("Failed to exchange code: {}", e))?;
     Ok(token_result.access_token().secret().clone())

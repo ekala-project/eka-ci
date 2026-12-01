@@ -16,7 +16,7 @@ graph = { path = "../graph" }
 evaluator = { path = "../evaluator" }
 
 # Database operations
-sqlx = { version = "0.8.5", features = ["runtime-tokio", "sqlite"], default-features = false }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], default-features = false }
 
 # Timestamps
 chrono = { version = "0.4.40", default-features = false, features = ["now", "std"] }
@@ -25,7 +25,7 @@ chrono = { version = "0.4.40", default-features = false, features = ["now", "std
 tokio = { version = "1.41.0", features = ["full"] }
 
 # Metrics (optional)
-prometheus = { version = "0.13", optional = true }
+prometheus = { version = "0.14", optional = true }
 
 [features]
 default = []

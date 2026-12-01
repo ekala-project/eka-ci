@@ -123,12 +123,13 @@ pub async fn get_baseline_size(
     key: &BaselineKey<'_>,
     metric: SizeMetric,
 ) -> Result<Option<u64>> {
+    // Column and table names below come from `SizeMetric`'s fixed literals.
     let query = format!(
         "SELECT {} FROM DrvSizeBaselines WHERE owner = ? AND repo_name = ? AND branch = ? AND \
          job = ? AND attr_path = ? AND system = ?",
         metric.column()
     );
-    let size: Option<Option<i64>> = sqlx::query_scalar(&query)
+    let size: Option<Option<i64>> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(key.owner)
         .bind(key.repo_name)
         .bind(key.branch)
@@ -222,7 +223,7 @@ pub async fn store_size_history(
          CONFLICT(drv_path, git_commit, git_repo) DO UPDATE SET {column} = excluded.{column}, \
          recorded_at = CURRENT_TIMESTAMP"
     );
-    sqlx::query(&query)
+    sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(drv_id)
         .bind(size as i64)
         .bind(git_commit)
@@ -241,7 +242,7 @@ pub async fn update_drv_size(
     size: u64,
 ) -> Result<()> {
     let query = format!("UPDATE Drv SET {} = ? WHERE drv_path = ?", metric.column());
-    sqlx::query(&query)
+    sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(size as i64)
         .bind(drv_id)
         .execute(pool)
