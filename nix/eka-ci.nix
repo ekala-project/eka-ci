@@ -63,7 +63,7 @@ rustPlatform.buildRustPackage {
   cargoLock = {
     lockFile = backendDir + "/Cargo.lock";
     outputHashes = {
-      "harmonia-file-core-3.3.0" = "sha256-HhtISw8rZs1aScJiMGWZrr2tuaDQea/sKskb/kH2k1E=";
+      "harmonia-file-core-3.3.0" = "sha256-KdCp0zdmoEptO9W/xhm9SpMVjqy3c96hVcsWPxDctqg=";
     };
   };
 
