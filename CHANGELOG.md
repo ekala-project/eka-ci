@@ -1,22 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Scheduler
-
-- The in-memory dependency graph's failure tracking is now bounded by the
-  LRU capacity. The separate failed-drv set (only ever trimmed by a 24h TTL)
-  is gone, and evicted or replaced nodes are removed from the state index,
-  pinned set and transitive-failure map, which previously kept their
-  entries forever. Dropping the TTL also fixes failures older than 24h
-  that no longer unblocked their dependents when cleared
-- Failure propagation now reaches drvs whose only path to the failed drv
-  goes through a node evicted from the graph cache: the walk falls back to
-  the database for non-resident drvs and records them as
-  `TransitiveFailure` there. A blocked drv reloaded into the cache gets its
-  blockers back from the `TransitiveFailure` table, so it is still
-  unblocked when its failed dependency later succeeds
-
 ## 0.2.0 — Unreleased
 
 ### Upgrade notes
@@ -93,9 +76,8 @@
 - GitLab and Gitea integration is experimental: webhooks are verified and
   merge/pull requests are recorded, but they do not yet start builds or
   report statuses
-- The gRPC builder protocol is not served yet, multiple `[[github_apps]]`
-  share the credentials of the first one, and the search index's options
-  table is not generated yet
+- The gRPC builder protocol only serves builder registration, behind the
+  opt-in `[grpc]` section; builds are still dispatched with `nix-build`
 
 ### Dependencies
 
@@ -178,6 +160,18 @@
   responses, websocket events, MCP output and web UI. A migration resets
   any stray `build_state = 100` rows to `Queued`. Older `ekaci` CLI builds
   expect `blocked_drvs` in jobset details, so upgrade the CLI with the server
+- The in-memory dependency graph's failure tracking is now bounded by the
+  LRU capacity. The separate failed-drv set (only ever trimmed by a 24h TTL)
+  is gone, and evicted or replaced nodes are removed from the state index,
+  pinned set and transitive-failure map, which previously kept their
+  entries forever. Dropping the TTL also fixes failures older than 24h
+  that no longer unblocked their dependents when cleared
+- Failure propagation now reaches drvs whose only path to the failed drv
+  goes through a node evicted from the graph cache: the walk falls back to
+  the database for non-resident drvs and records them as
+  `TransitiveFailure` there. A blocked drv reloaded into the cache gets its
+  blockers back from the `TransitiveFailure` table, so it is still
+  unblocked when its failed dependency later succeeds
 
 ### PR evaluation
 
