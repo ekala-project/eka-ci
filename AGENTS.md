@@ -205,6 +205,7 @@ When making behavioral changes to the above areas:
    quint run spec/ekaci.qnt --main ekaci --invariant "inv_transitive_failure_has_blocker" --max-steps 50 --max-samples 1000
    quint run spec/ekaci.qnt --main ekaci --invariant "inv_max_two_attempts" --max-steps 50 --max-samples 1000
    quint run spec/ekaci.qnt --main ekaci --invariant "inv_build_queue_not_terminal" --max-steps 50 --max-samples 1000
+   quint run spec/ekaci.qnt --main ekaci --invariant "inv_blockers_are_failed" --max-steps 50 --max-samples 1000
    ```
 5. **Only after the spec passes**, proceed with Rust code changes
 

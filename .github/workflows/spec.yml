@@ -29,7 +29,8 @@ jobs:
     - name: Invariants
       run: |
         for inv in inv_building_implies_deps_done inv_transitive_failure_has_blocker \
-                   inv_max_two_attempts inv_build_queue_not_terminal; do
+                   inv_max_two_attempts inv_build_queue_not_terminal \
+                   inv_blockers_are_failed; do
           quint run spec/ekaci.qnt --main ekaci --invariant "$inv" \
             --max-steps 50 --max-samples 1000
         done
