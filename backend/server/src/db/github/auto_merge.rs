@@ -163,45 +163,34 @@ pub async fn get_comment_merge_request(
     Ok(pr.and_then(|pr| pr.pending_comment_merge()))
 }
 
-/// Get attribute paths (packages) changed in a PR by comparing base_sha to head_sha
+/// Job names (packages) that a PR adds or changes: the `New` and `Changed`
+/// jobs of every jobset evaluated for the PR's head commit in this repo.
+///
+/// Skipped jobs (not selected by a `direct-referrers` rebuild strategy) are
+/// included: they are still changed by the PR, and callers use this list to
+/// decide whether a package maintainer may merge.
 pub async fn get_pr_changed_packages(
     pr_number: i64,
     owner: &str,
     repo_name: &str,
     pool: &Pool<Sqlite>,
 ) -> Result<Vec<String>> {
-    // Get the PR's head_sha jobset
-    let jobset_id: Option<i64> = sqlx::query_scalar(
-        "SELECT jobset_id FROM GitHubPullRequests pr
-         JOIN GitHubJobSets gjs ON pr.head_sha = gjs.sha
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT j.name FROM GitHubPullRequests pr
+         JOIN GitHubJobSets gjs
+           ON gjs.sha = pr.head_sha AND gjs.owner = pr.owner
+          AND gjs.repo_name = pr.repo_name
+         JOIN Job j ON j.jobset = gjs.ROWID
          WHERE pr.pr_number = ? AND pr.owner = ? AND pr.repo_name = ?
-         AND gjs.owner = ? AND gjs.repo_name = ?
-         LIMIT 1",
+           AND j.difference IN (0, 1)
+         ORDER BY j.name",
     )
     .bind(pr_number)
     .bind(owner)
     .bind(repo_name)
-    .bind(owner)
-    .bind(repo_name)
-    .fetch_optional(pool)
-    .await?;
-
-    let Some(jobset_id) = jobset_id else {
-        // No jobset found, return empty list
-        return Ok(vec![]);
-    };
-
-    // Get all unique attribute paths from job_difference for this jobset
-    // Focus on changed and new packages (not removed)
-    let attr_paths: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT attr_path FROM job_difference
-         WHERE jobset_id = ? AND status IN ('changed', 'new')",
-    )
-    .bind(jobset_id)
     .fetch_all(pool)
     .await?;
-
-    Ok(attr_paths)
+    Ok(names)
 }
 
 /// Whether a PR's head commit has a fully built, non-failing jobset recorded.
@@ -247,4 +236,67 @@ pub async fn pr_head_build_succeeded(
     }
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::SqlitePool;
+
+    use super::*;
+    use crate::db::github::jobsets::{create_jobs_for_jobset, create_jobset};
+    use crate::db::github::tests::{eval_drv_for, insert_drv_with_state, insert_test_pr};
+    use crate::db::model::build_event::DrvBuildState;
+
+    const DRVS: [(&str, &str); 3] = [
+        (
+            "new-pkg",
+            "/nix/store/jd83l3jn2mkn530lgcg0y523jq5qji85-new-pkg.drv",
+        ),
+        (
+            "changed-pkg",
+            "/nix/store/kd83l3jn2mkn530lgcg0y523jq5qji85-changed-pkg.drv",
+        ),
+        (
+            "removed-pkg",
+            "/nix/store/ld83l3jn2mkn530lgcg0y523jq5qji85-removed-pkg.drv",
+        ),
+    ];
+
+    #[sqlx::test(migrations = "./sql/migrations")]
+    async fn changed_packages_are_new_and_changed_head_jobs(
+        pool: SqlitePool,
+    ) -> anyhow::Result<()> {
+        insert_test_pr(&pool, 1, "owner", "repo", "head").await?;
+        assert!(
+            get_pr_changed_packages(1, "owner", "repo", &pool)
+                .await?
+                .is_empty()
+        );
+
+        let jobset = create_jobset("head", "job1", "owner", "repo", None, &pool).await?;
+        let mut eval_drvs = Vec::new();
+        for (attr, path) in DRVS {
+            insert_drv_with_state(&pool, path, DrvBuildState::Queued).await?;
+            eval_drvs.push(eval_drv_for(attr, path));
+        }
+        create_jobs_for_jobset(jobset, &eval_drvs, None, &pool).await?;
+        for (name, difference) in [("changed-pkg", 1), ("removed-pkg", 2)] {
+            sqlx::query("UPDATE Job SET difference = ? WHERE name = ?")
+                .bind(difference)
+                .bind(name)
+                .execute(&pool)
+                .await?;
+        }
+
+        let changed = get_pr_changed_packages(1, "owner", "repo", &pool).await?;
+        assert_eq!(changed, vec!["changed-pkg", "new-pkg"]);
+        // Another repo's PR with the same number sees nothing.
+        insert_test_pr(&pool, 1, "owner", "other", "head").await?;
+        assert!(
+            get_pr_changed_packages(1, "owner", "other", &pool)
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
 }
