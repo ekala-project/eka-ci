@@ -68,6 +68,12 @@
   set: the tail was always read from `$XDG_DATA_HOME/ekaci/build-logs`
   instead of the configured directory. Only the last 64 KiB of the log is
   read, instead of the whole file
+- Merging works again: listing a PR's changed packages queried a
+  `job_difference` table that does not exist, so every auto-merge and
+  `@eka-ci merge` attempt failed with an SQL error, package maintainers
+  without write access were never allowed to merge, and the web UI's PR
+  merge and approval endpoints returned 500. Changed packages are now the
+  PR head jobsets' `New` and `Changed` jobs
 - `@eka-ci merge` without a method, and auto-merges with no stored method,
   now use the server's `default_merge_method` setting. The auto-merge
   evaluator hard-coded `squash` as the fallback, so the setting was only

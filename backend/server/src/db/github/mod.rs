@@ -179,7 +179,7 @@ mod tests {
     use crate::nix::NixEvalDrv;
 
     /// Test helper: insert a drv with a specific state
-    async fn insert_drv_with_state(
+    pub(super) async fn insert_drv_with_state(
         pool: &SqlitePool,
         drv_path: &str,
         state: DrvBuildState,
@@ -208,7 +208,7 @@ mod tests {
     }
 
     /// Test helper: create a test NixEvalDrv
-    fn eval_drv_for(attr: &str, drv_path: &str) -> NixEvalDrv {
+    pub(super) fn eval_drv_for(attr: &str, drv_path: &str) -> NixEvalDrv {
         NixEvalDrv {
             attr: attr.to_string(),
             attr_path: vec![attr.to_string()],
@@ -223,7 +223,7 @@ mod tests {
     }
 
     /// Test helper: insert a test PR
-    async fn insert_test_pr(
+    pub(super) async fn insert_test_pr(
         pool: &SqlitePool,
         pr_number: i64,
         owner: &str,
