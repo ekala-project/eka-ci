@@ -25,7 +25,7 @@ pub mod status;
 
 use serde::{Deserialize, Serialize};
 
-pub use change_request::{ChangeRequest, RepoRef};
+pub use change_request::{ChangeRequest, ConfiguredDomains, EvalPolicy, RepoRef};
 pub use router::{ForgeSenders, ForgeTask};
 pub use status::{CommitStatus, StatusState};
 

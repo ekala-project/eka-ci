@@ -26,9 +26,10 @@ impl RecorderWorker {
         // GitLab/Gitea jobsets report a commit status once concluded.
         if task.result.is_terminal() {
             let jobset_ids: Vec<i64> = job_infos.iter().map(|j| j.jobset_id).collect();
-            crate::forge::jobset::report_concluded_jobsets(
+            crate::forge::jobset::report_after_terminal_event(
                 &self.db_service,
                 &self.forges,
+                drv,
                 &jobset_ids,
             )
             .await;

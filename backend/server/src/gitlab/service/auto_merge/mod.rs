@@ -135,7 +135,10 @@ pub(super) async fn handle_check_auto_merge(
         domain,
         project_id,
         mr_iid,
-        merge_method,
+        MergeTarget {
+            method: merge_method,
+            head_sha: &mr.head_sha,
+        },
         pending_cmt_merge.as_ref(),
         db_pool,
     )
@@ -179,6 +182,14 @@ async fn cancel_drifted_comment_merge(
     Ok(())
 }
 
+/// How and at which commit to merge.
+struct MergeTarget<'a> {
+    method: &'a str,
+    /// The head the build gate passed for; GitLab refuses the merge if
+    /// the MR moved on since.
+    head_sha: &'a str,
+}
+
 /// Execute the merge + record post-conditions. Infallible at the
 /// caller level — a failed merge is logged and swallowed.
 async fn auto_merge_execute(
@@ -186,13 +197,13 @@ async fn auto_merge_execute(
     domain: &str,
     project_id: i64,
     mr_iid: i64,
-    merge_method: &str,
+    target: MergeTarget<'_>,
     pending_cmt_merge: Option<&crate::db::gitlab::CommentMergeRequest>,
     db_pool: &sqlx::Pool<sqlx::Sqlite>,
 ) {
     info!(
-        "Auto-merging MR !{} in project {} on {} using method '{}'",
-        mr_iid, project_id, domain, merge_method
+        "Auto-merging MR !{} in project {} on {} at {} using method '{}'",
+        mr_iid, project_id, domain, target.head_sha, target.method
     );
 
     let request = crate::gitlab::client::MergeMergeRequestRequest {
@@ -200,7 +211,8 @@ async fn auto_merge_execute(
         squash_commit_message: None,
         should_remove_source_branch: None,
         merge_when_pipeline_succeeds: None,
-        sha: None,
+        squash: crate::gitlab::actions::squash_for_method(target.method),
+        sha: Some(target.head_sha.to_string()),
     };
 
     match client
@@ -235,5 +247,19 @@ async fn auto_merge_execute(
                 mr_iid, project_id, domain, e
             );
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::gitlab::actions::squash_for_method;
+
+    #[test]
+    fn comment_methods_map_to_squash_flag() {
+        assert_eq!(squash_for_method("squash"), Some(true));
+        assert_eq!(squash_for_method("merge"), Some(false));
+        assert_eq!(squash_for_method("rebase"), Some(false));
+        assert_eq!(squash_for_method("ff"), Some(false));
+        assert_eq!(squash_for_method("octopus"), None);
     }
 }

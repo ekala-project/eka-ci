@@ -10,6 +10,7 @@ use tracing::{debug, info, warn};
 use crate::channels::match_push_channels;
 use crate::config::{ChannelConfig, ChannelForge};
 use crate::db::DbService;
+use crate::forge::EvalPolicy;
 use crate::git::{GitProtocol, GitRepo, GitTask, GitWorkspace};
 use crate::gitlab::GitLabTask;
 
@@ -35,7 +36,10 @@ struct MergeRequestAttributes {
     /// Previous head; only present on `update` events that pushed commits.
     #[serde(default)]
     oldrev: Option<String>,
-    /// Source project (differs from the target project for forks).
+    /// Project the MR's commits come from; differs from the target
+    /// project for forks.
+    source_project_id: i64,
+    /// Source project details (absent in some payloads).
     #[serde(default)]
     source: Option<SourceProject>,
 }
@@ -131,7 +135,7 @@ pub async fn handle_webhook_payload(
     gitlab_sender: mpsc::Sender<GitLabTask>,
     db_service: DbService,
     channels: Arc<HashMap<String, ChannelConfig>>,
-    require_approval: bool,
+    policy: EvalPolicy,
 ) {
     debug!("Received GitLab webhook event: {}", event_type);
 
@@ -141,7 +145,7 @@ pub async fn handle_webhook_payload(
                 git_sender: &git_sender,
                 gitlab_sender,
                 db_service,
-                require_approval,
+                policy,
             };
             if let Err(e) = handle_merge_request_event(payload, context).await {
                 warn!("Failed to handle merge request event: {:?}", e);
@@ -172,7 +176,7 @@ struct MergeRequestContext<'a> {
     git_sender: &'a mpsc::Sender<GitTask>,
     gitlab_sender: mpsc::Sender<GitLabTask>,
     db_service: DbService,
-    require_approval: bool,
+    policy: EvalPolicy,
 }
 
 async fn handle_merge_request_event(
@@ -183,10 +187,10 @@ async fn handle_merge_request_event(
         git_sender,
         gitlab_sender,
         db_service,
-        require_approval,
+        policy,
     } = context;
     let event: MergeRequestPayload = serde_json::from_value(payload)?;
-    merge_request::maybe_queue_evaluation(&event, require_approval, git_sender).await?;
+    merge_request::maybe_queue_evaluation(&event, &policy, git_sender).await?;
 
     let domain = extract_domain(&event.project.web_url);
     let project_id = event.project.id;
@@ -391,20 +395,10 @@ async fn handle_push_event(
 
 /// Extract domain from GitLab web URL
 fn extract_domain(web_url: &str) -> String {
-    web_url
-        .strip_prefix("https://")
-        .or_else(|| web_url.strip_prefix("http://"))
-        .and_then(|s| s.split('/').next())
-        .unwrap_or("gitlab.com")
-        .to_string()
+    crate::forge::change_request::domain_of(web_url).unwrap_or_else(|| "gitlab.com".to_string())
 }
 
 /// Parse "owner/repo" from path_with_namespace
 fn parse_path_with_namespace(path: &str) -> (String, String) {
-    let parts: Vec<&str> = path.splitn(2, '/').collect();
-    match parts.as_slice() {
-        [owner, repo] => (owner.to_string(), repo.to_string()),
-        [single] => ("unknown".to_string(), single.to_string()),
-        _ => ("unknown".to_string(), "unknown".to_string()),
-    }
+    crate::forge::change_request::split_namespace(path)
 }

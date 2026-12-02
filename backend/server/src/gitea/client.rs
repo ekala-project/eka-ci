@@ -408,6 +408,9 @@ pub struct MergePullRequestRequest {
     pub merge_message_field: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_title_field: Option<String>,
+    /// Only merge if the PR head is still this commit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_commit_id: Option<String>,
 }
 
 #[allow(dead_code)]

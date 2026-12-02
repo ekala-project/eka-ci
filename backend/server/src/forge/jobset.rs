@@ -15,6 +15,7 @@ use tracing::{debug, info, warn};
 
 use super::router::JobsetRequest;
 use super::{CommitStatus, ForgeSenders, ForgeTarget, ForgeTask};
+use crate::db::model::drv_id::DrvId;
 use crate::db::{DbService, NewGitHubJobset};
 use crate::github::CICheckInfo;
 use crate::graph::GraphServiceHandle;
@@ -93,10 +94,52 @@ async fn initial_build_status(
     Ok(status)
 }
 
+/// After a terminal build event for `drv`: post the build status of every
+/// forge jobset it concluded. Those are the jobsets of `drv`'s own jobs
+/// (`direct_jobsets`) and, after a failure, the jobsets of the jobs it
+/// transitively blocked: those turn `TransitiveFailure` without a build
+/// event of their own.
+pub async fn report_after_terminal_event(
+    db_service: &DbService,
+    forges: &ForgeSenders,
+    drv: &DrvId,
+    direct_jobsets: &[i64],
+) {
+    if forges.gitlab.is_none() && forges.gitea.is_none() {
+        return;
+    }
+    let mut jobset_ids = direct_jobsets.to_vec();
+    match jobsets_blocked_by(drv, &db_service.pool).await {
+        Ok(blocked) => jobset_ids.extend(blocked),
+        Err(e) => warn!(
+            "Failed to find forge jobsets blocked by {}: {e:#}",
+            drv.store_path()
+        ),
+    }
+    jobset_ids.sort_unstable();
+    jobset_ids.dedup();
+    report_concluded_jobsets(db_service, forges, &jobset_ids).await;
+}
+
+/// Forge jobsets with a built job that `failed` transitively blocks.
+async fn jobsets_blocked_by(failed: &DrvId, pool: &Pool<Sqlite>) -> Result<Vec<i64>> {
+    let jobsets = sqlx::query_scalar(
+        "SELECT DISTINCT j.jobset FROM TransitiveFailure tf
+         JOIN Drv d ON d.drv_path = tf.drv_referrer
+         JOIN Job j ON j.drv_id = d.ROWID
+         JOIN ForgeJobSetTarget t ON t.jobset = j.jobset
+         WHERE tf.failed_drv = ? AND j.skipped = 0",
+    )
+    .bind(failed)
+    .fetch_all(pool)
+    .await?;
+    Ok(jobsets)
+}
+
 /// Post the build status of every concluded forge jobset among
 /// `jobset_ids`. Called by the recorder after a terminal build event;
 /// failures are logged, never propagated into the recorder.
-pub async fn report_concluded_jobsets(
+async fn report_concluded_jobsets(
     db_service: &DbService,
     forges: &ForgeSenders,
     jobset_ids: &[i64],
@@ -140,6 +183,27 @@ async fn report_if_concluded(
     forges
         .send_forge(&Arc::new(target.ci), ForgeTask::PostStatus { sha, status })
         .await
+}
+
+/// Record how many jobs the configuration of the change-request head `ci`
+/// declares (see [`crate::db::forge::head_build_succeeded`]).
+pub async fn record_head_job_count(
+    ci: &CICheckInfo,
+    job_count: usize,
+    pool: &Pool<Sqlite>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO ForgeHeadConfig (forge, owner, repo_name, sha, job_count) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(serde_json::to_string(&ci.forge)?)
+    .bind(&ci.owner)
+    .bind(&ci.repo_name)
+    .bind(&ci.commit)
+    .bind(i64::try_from(job_count)?)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// A forge jobset's target, with the commit it reports on.
@@ -249,6 +313,72 @@ mod tests {
         let status = initial_build_status(&db, id, "pkgs", 0).await.unwrap();
         assert_eq!(status.state, StatusState::Success);
         assert_eq!(status.context, "ekaci/build/pkgs");
+    }
+
+    fn eval_drv(attr: &str, hash_char: char) -> crate::nix::NixEvalDrv {
+        let drv_path = format!("/nix/store/{}-{attr}.drv", hash_char.to_string().repeat(32));
+        crate::nix::NixEvalDrv {
+            attr: attr.to_string(),
+            attr_path: vec![attr.to_string()],
+            drv_path,
+            input_drvs: Default::default(),
+            name: attr.to_string(),
+            outputs: Default::default(),
+            system: "x86_64-linux".to_string(),
+            meta: None,
+            pos: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn jobset_concluded_by_transitive_failure_is_posted() {
+        use std::str::FromStr;
+
+        use crate::db::model::build_event::{DrvBuildResult, DrvBuildState};
+
+        let db = DbService::new_in_memory().await.unwrap();
+        let (dep, pkg) = (eval_drv("dep", 'a'), eval_drv("pkg", 'b'));
+        let id = db
+            .create_github_jobset(&NewGitHubJobset {
+                sha: "head",
+                name: "pkgs",
+                owner: "org",
+                repo_name: "repo",
+                jobs: &[dep.clone(), pkg.clone()],
+                config_json: None,
+                base_sha: Some("base"),
+                selected: None,
+            })
+            .await
+            .unwrap();
+        let forge = ForgeTarget::Gitea {
+            domain: "git.example.org".into(),
+        };
+        insert_target(id, &forge, &db.pool).await.unwrap();
+        let dep_id = DrvId::from_str(&dep.drv_path).unwrap();
+        let failure = DrvBuildState::Completed(DrvBuildResult::Failure);
+        db.update_drv_status(&dep_id, &failure).await.unwrap();
+        let pkg_id = DrvId::from_str(&pkg.drv_path).unwrap();
+        db.insert_transitive_failures(&dep_id, &[pkg_id])
+            .await
+            .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(4);
+        let forges = ForgeSenders {
+            gitea: Some(tx),
+            ..ForgeSenders::default()
+        };
+        // No direct jobsets: only the blocked job leads to the jobset.
+        report_after_terminal_event(&db, &forges, &dep_id, &[]).await;
+        drop(forges);
+
+        let Some(crate::gitea::GiteaTask::Forge { task, .. }) = rx.recv().await else {
+            panic!("expected a status for the jobset concluded by the failure");
+        };
+        let ForgeTask::PostStatus { status, .. } = task else {
+            panic!("expected PostStatus");
+        };
+        assert_eq!(status.state, StatusState::Failure);
     }
 
     #[tokio::test]

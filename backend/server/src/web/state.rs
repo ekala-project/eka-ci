@@ -19,6 +19,8 @@ pub(super) struct AppState {
     pub(super) github_sender: Option<mpsc::Sender<GitHubTask>>,
     pub(super) gitlab_sender: Option<mpsc::Sender<crate::gitlab::GitLabTask>>,
     pub(super) gitea_sender: Option<mpsc::Sender<crate::gitea::GiteaTask>>,
+    /// Configured GitLab/Gitea instances; only their MRs/PRs are built.
+    pub(super) forge_domains: crate::forge::ConfiguredDomains,
     pub(super) ingress_sender: Option<mpsc::Sender<IngressTask>>,
     /// Registered GitHub Apps; `None` when GitHub integration is disabled.
     pub(super) github_apps: Option<crate::github::GitHubApps>,

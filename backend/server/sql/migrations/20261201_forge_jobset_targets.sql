@@ -12,3 +12,17 @@ CREATE TABLE IF NOT EXISTS ForgeJobSetTarget (
     reported_state TEXT,
     FOREIGN KEY (jobset) REFERENCES GitHubJobSets(ROWID) ON DELETE CASCADE
 );
+
+-- Number of jobs a change-request head's configuration declares, recorded
+-- when its configure step completes. The merge gate requires that many
+-- head jobsets: a job still evaluating, or whose evaluation failed, has
+-- none yet, and must not let the head count as built.
+CREATE TABLE IF NOT EXISTS ForgeHeadConfig (
+    -- JSON-encoded ForgeTarget, as in ForgeJobSetTarget
+    forge TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    repo_name TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    job_count INTEGER NOT NULL,
+    PRIMARY KEY (forge, owner, repo_name, sha)
+);

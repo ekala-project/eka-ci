@@ -10,6 +10,7 @@ use tracing::{debug, info, warn};
 use crate::channels::match_push_channels;
 use crate::config::{ChannelConfig, ChannelForge};
 use crate::db::DbService;
+use crate::forge::EvalPolicy;
 use crate::git::{GitProtocol, GitRepo, GitTask, GitWorkspace};
 use crate::gitea::GiteaTask;
 
@@ -128,7 +129,7 @@ pub async fn handle_webhook_payload(
     gitea_sender: mpsc::Sender<GiteaTask>,
     db_service: DbService,
     channels: Arc<HashMap<String, ChannelConfig>>,
-    require_approval: bool,
+    policy: EvalPolicy,
 ) {
     debug!("Received Gitea webhook event: {}", event_type);
 
@@ -138,7 +139,7 @@ pub async fn handle_webhook_payload(
                 git_sender: &git_sender,
                 gitea_sender,
                 db_service,
-                require_approval,
+                policy,
             };
             if let Err(e) = handle_pull_request_event(payload, context).await {
                 warn!("Failed to handle pull request event: {:?}", e);
@@ -169,7 +170,7 @@ struct PullRequestContext<'a> {
     git_sender: &'a mpsc::Sender<GitTask>,
     gitea_sender: mpsc::Sender<GiteaTask>,
     db_service: DbService,
-    require_approval: bool,
+    policy: EvalPolicy,
 }
 
 async fn handle_pull_request_event(
@@ -180,10 +181,10 @@ async fn handle_pull_request_event(
         git_sender,
         gitea_sender,
         db_service,
-        require_approval,
+        policy,
     } = context;
     let event: PullRequestPayload = serde_json::from_value(payload)?;
-    pull_request::maybe_queue_evaluation(&event, require_approval, git_sender).await?;
+    pull_request::maybe_queue_evaluation(&event, &policy, git_sender).await?;
 
     let domain = extract_domain(&event.repository.html_url);
     let owner = &event.repository.owner.login;
@@ -400,10 +401,5 @@ async fn handle_push_event(
 
 /// Extract domain from Gitea repository HTML URL
 fn extract_domain(html_url: &str) -> String {
-    html_url
-        .strip_prefix("https://")
-        .or_else(|| html_url.strip_prefix("http://"))
-        .and_then(|s| s.split('/').next())
-        .unwrap_or("gitea.local")
-        .to_string()
+    crate::forge::change_request::domain_of(html_url).unwrap_or_else(|| "gitea.local".to_string())
 }

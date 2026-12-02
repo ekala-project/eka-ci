@@ -160,6 +160,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         None
     };
 
+    let forge_domains = crate::forge::ConfiguredDomains::from_config(&config);
     // Create GitLabService with configuration
     let gitlab_service = GitLabService::new(
         db_service.clone(),
@@ -386,6 +387,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         maybe_github_sender.clone(),
         gitlab_sender,
         gitea_sender,
+        forge_domains,
         Some(scheduler_service.ingress_request_sender()),
         maybe_github_apps,
         scheduler_service.metrics_registry(),
