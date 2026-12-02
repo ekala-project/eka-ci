@@ -56,6 +56,10 @@ module ekaci {
 
   // ─── State ───────────────────────────────────────────────────────────
 
+  // `nodes` is the complete dependency graph. The implementation holds
+  // only an LRU-bounded cache of it in memory and falls back to the
+  // database for evicted drvs (failure propagation, blocker recovery on
+  // reload), so cache eviction is not modelled.
   var nodes: DrvId -> DrvNode
   var deps: DrvId -> Set[DrvId]
   var referrers: DrvId -> Set[DrvId]
@@ -798,6 +802,13 @@ module ekaci {
         failed_drvs.contains(d)
       else true
     )
+
+  // INV3b: Every drv that blocks others is a tracked failure. The
+  // implementation keeps no separate failed set: it unblocks dependents
+  // whenever a drv with a transitive_failure_map entry succeeds, which
+  // matches record_success only while this holds.
+  val inv_blockers_are_failed: bool =
+    transitive_failure_map.keys().forall(d => failed_drvs.contains(d))
 
   // INV4: Build attempts never exceed 2.
   val inv_max_two_attempts: bool =
