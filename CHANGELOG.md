@@ -64,6 +64,10 @@
   the existing 30-minute task timeout; a task that still fails stays in the
   task journal and is replayed on the next start, as before
 - The client's `User-Agent` is now `eka-ci/<version>` instead of `octocrab`
+- Failed check runs include the build log tail again when `logs_dir` is
+  set: the tail was always read from `$XDG_DATA_HOME/ekaci/build-logs`
+  instead of the configured directory. Only the last 64 KiB of the log is
+  read, instead of the whole file
 - `@eka-ci merge` without a method, and auto-merges with no stored method,
   now use the server's `default_merge_method` setting. The auto-merge
   evaluator hard-coded `squash` as the fallback, so the setting was only
