@@ -31,6 +31,7 @@ mod gate_kind;
 pub mod graphql_batch;
 mod installations;
 mod jobsets;
+mod log_tail;
 mod passthru_filter;
 mod size_warning;
 mod task_handler;
@@ -68,6 +69,9 @@ pub struct GitHubService {
     journal: TaskJournal<GitHubTask>,
     /// Server-configured fallback merge method for auto/comment merges.
     default_merge_method: String,
+    /// Build log directory (`Config.logs_dir`); logs live at
+    /// `{logs_dir}/{drv_hash}/build.log`.
+    logs_dir: std::path::PathBuf,
 }
 
 /// Upper bound on a single GitHub task. Generous: some tasks (jobset
@@ -134,6 +138,7 @@ impl GitHubService {
         change_summary_metrics: Option<Arc<ChangeSummaryMetrics>>,
         ingress_sender: Option<mpsc::Sender<IngressTask>>,
         eval_sender: Option<mpsc::Sender<crate::nix::EvalTask>>,
+        logs_dir: std::path::PathBuf,
     ) -> anyhow::Result<Self> {
         installations::sync_installations(&db_service, &github_apps).await;
 
@@ -162,6 +167,7 @@ impl GitHubService {
             batcher: Arc::new(graphql_batch::CheckRunBatcher::new()),
             journal: TaskJournal::new(pool, "github"),
             default_merge_method: crate::auto_merge::DEFAULT_MERGE_METHOD.to_string(),
+            logs_dir,
         })
     }
 

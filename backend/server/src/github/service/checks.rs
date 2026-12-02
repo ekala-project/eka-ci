@@ -581,24 +581,4 @@ impl GitHubService {
 
         Some(node_id)
     }
-
-    /// Fetch the last N lines of a build log for a drv.
-    /// Returns None if the log is unavailable.
-    pub(super) async fn fetch_log_tail(&self, drv_id: &DrvId, lines: usize) -> Option<String> {
-        let hash = drv_id.drv_hash();
-        let dirs = shared::dirs::eka_dirs().ok()?;
-        let log_path = dirs
-            .get_data_home()
-            .join("build-logs")
-            .join(hash)
-            .join("build.log");
-
-        let content = tokio::fs::read_to_string(&log_path).await.ok()?;
-        let all_lines: Vec<&str> = content.lines().collect();
-        if all_lines.is_empty() {
-            return None;
-        }
-        let start = all_lines.len().saturating_sub(lines);
-        Some(all_lines[start..].join("\n"))
-    }
 }
