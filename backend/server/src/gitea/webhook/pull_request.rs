@@ -5,17 +5,18 @@ use tracing::{debug, info};
 
 use super::{BranchRef, PullRequestPayload};
 use crate::forge::change_request::{domain_of, gitea_pr_should_evaluate};
-use crate::forge::{ChangeRequest, ForgeTarget, RepoRef};
+use crate::forge::{ChangeRequest, EvalPolicy, ForgeTarget, RepoRef};
 use crate::git::GitTask;
 
-fn repo_of(branch: &BranchRef, fallback: &RepoRef) -> RepoRef {
-    match &branch.repo {
-        Some(repo) => RepoRef {
-            owner: repo.owner.login.clone(),
-            repo: repo.name.clone(),
-        },
-        None => fallback.clone(),
-    }
+/// The repository of a PR branch. Gitea leaves it out when the source
+/// repository was deleted; such a PR is not evaluated, rather than being
+/// mistaken for a same-repository PR.
+fn repo_of(branch: &BranchRef) -> Option<RepoRef> {
+    let repo = branch.repo.as_ref()?;
+    Some(RepoRef {
+        owner: repo.owner.login.clone(),
+        repo: repo.name.clone(),
+    })
 }
 
 /// The change request to evaluate for a pull request hook, or `None` when
@@ -30,7 +31,7 @@ pub(super) fn change_request_for(event: &PullRequestPayload) -> Option<ChangeReq
         owner: event.repository.owner.login.clone(),
         repo: event.repository.name.clone(),
     };
-    let head = repo_of(&pr.head, &base);
+    let head = repo_of(&pr.head)?;
     Some(ChangeRequest {
         forge: ForgeTarget::Gitea { domain },
         number: event.number,
@@ -45,21 +46,24 @@ pub(super) fn change_request_for(event: &PullRequestPayload) -> Option<ChangeReq
 
 /// Queue the evaluation of the PR head, if this event calls for one.
 ///
-/// With `require_approval`, pull requests from forks are not built: their
-/// code is untrusted and Gitea users have no EkaCI approval flow yet.
+/// Pull requests on unconfigured hosts are not built, nor, with
+/// `require_approval`, those from forks: their code is untrusted and
+/// Gitea users have no EkaCI approval flow yet.
 pub(super) async fn maybe_queue_evaluation(
     event: &PullRequestPayload,
-    require_approval: bool,
+    policy: &EvalPolicy,
     git_sender: &mpsc::Sender<GitTask>,
 ) -> anyhow::Result<()> {
     let Some(cr) = change_request_for(event) else {
         return Ok(());
     };
-    if require_approval && cr.is_fork() {
+    if let Some(reason) = policy.rejection(&cr) {
         info!(
-            "Not evaluating PR #{} in {}/{}: fork pull requests are not built while \
-             require_approval is enabled",
-            cr.number, cr.base.owner, cr.base.repo
+            "Not evaluating PR #{} in {}/{} on {}: {reason}",
+            cr.number,
+            cr.base.owner,
+            cr.base.repo,
+            cr.forge.domain()
         );
         return Ok(());
     }
@@ -144,14 +148,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deleted_head_repo_is_not_evaluated() {
+        let mut pr = payload("synchronized", "alice");
+        pr.pull_request.head.repo = None;
+        assert!(change_request_for(&pr).is_none());
+    }
+
+    fn policy(require_approval: bool, domain: &str) -> EvalPolicy {
+        EvalPolicy {
+            require_approval,
+            domains: std::sync::Arc::new([domain.to_string()].into()),
+        }
+    }
+
     #[tokio::test]
     async fn fork_is_skipped_when_approval_required() {
         let (tx, mut rx) = mpsc::channel(2);
         let fork = payload("opened", "alice");
-        maybe_queue_evaluation(&fork, true, &tx).await.unwrap();
-        maybe_queue_evaluation(&fork, false, &tx).await.unwrap();
+        let domain = "git.example.org";
+        maybe_queue_evaluation(&fork, &policy(true, domain), &tx)
+            .await
+            .unwrap();
+        maybe_queue_evaluation(&fork, &policy(false, domain), &tx)
+            .await
+            .unwrap();
         drop(tx);
         assert!(matches!(rx.recv().await, Some(GitTask::ForgeCheckout(_))));
+        assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn unconfigured_host_is_skipped() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let pr = payload("opened", "org");
+        maybe_queue_evaluation(&pr, &policy(false, "other.example.org"), &tx)
+            .await
+            .unwrap();
+        drop(tx);
         assert!(rx.recv().await.is_none());
     }
 }

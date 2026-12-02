@@ -6,6 +6,9 @@
 //! [`ChangeRequest`] by their webhook handlers and checked out through
 //! `GitTask::ForgeCheckout`.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use super::ForgeTarget;
@@ -69,6 +72,48 @@ impl ChangeRequest {
             repo_name: self.base.repo.clone(),
             branch: None,
             forge: self.forge.clone(),
+        }
+    }
+}
+
+/// Domains of the configured GitLab and Gitea instances.
+#[derive(Debug, Clone, Default)]
+pub struct ConfiguredDomains {
+    pub gitlab: Arc<HashSet<String>>,
+    pub gitea: Arc<HashSet<String>>,
+}
+
+impl ConfiguredDomains {
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        let gitlab = config.gitlab_instances.values().map(|i| i.domain.clone());
+        let gitea = config.gitea_instances.values().map(|i| i.domain.clone());
+        Self {
+            gitlab: Arc::new(gitlab.collect()),
+            gitea: Arc::new(gitea.collect()),
+        }
+    }
+}
+
+/// Which merge/pull requests of a forge's webhooks are evaluated.
+#[derive(Debug, Clone, Default)]
+pub struct EvalPolicy {
+    /// Skip change requests from forks (no approval flow on GitLab/Gitea).
+    pub require_approval: bool,
+    /// Configured instances of the forge. Hooks naming another host are
+    /// not evaluated: the webhook secret is shared by every forge, and
+    /// statuses could not be posted there anyway.
+    pub domains: Arc<HashSet<String>>,
+}
+
+impl EvalPolicy {
+    /// Why `cr` is not evaluated, or `None` if it is.
+    pub fn rejection(&self, cr: &ChangeRequest) -> Option<&'static str> {
+        if !self.domains.contains(cr.forge.domain()) {
+            Some("its host is not a configured instance")
+        } else if self.require_approval && cr.is_fork() {
+            Some("change requests from forks are not built while require_approval is enabled")
+        } else {
+            None
         }
     }
 }

@@ -39,6 +39,10 @@ token = "glpat-xxxxxxxxxxxxxxxx"
 `token` is required for every `[[gitlab_instances]]` entry. Repeat the block for more
 instances.
 
+Only merge requests of configured instances are built: a hook whose project URL names
+another host is ignored. Repositories are cloned anonymously over HTTPS, so the target
+project (and the source project of a fork MR) must be publicly readable.
+
 To keep the token out of the config file for a single instance, omit
 `[[gitlab_instances]]` and set **both** environment variables instead:
 
@@ -143,9 +147,10 @@ so the mention may start any line of the comment and matching is case-insensitiv
 `@eka-ci merge` is accepted from users with at least the Developer role, or from a
 maintainer of every changed package. It is pinned to the MR head at the time of the
 comment (a later push cancels it) and merges once every `ekaci/build/{job}` status of
-that head succeeded. MRs that change no package are not merged. The method is checked
-against the project's merge settings, but GitLab merges with the project's configured
-method. Approval-based auto-merge (merging once package maintainers approve) cannot be
+that head succeeded. MRs that change no package are not merged. GitLab has no per-merge
+method choice: `squash` squashes the MR's commits (if the project allows squashing),
+while `merge` and `rebase` merge with the project's configured merge method. The merge
+is refused if the MR head moved after its builds passed. Approval-based auto-merge (merging once package maintainers approve) cannot be
 enabled for GitLab yet.
 
 ## Troubleshooting

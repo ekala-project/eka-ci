@@ -41,14 +41,17 @@ EKA-CI uses an **actor-based message passing architecture** where services commu
 > `ForgeSenders` (`server/src/forge/router.rs`). For GitHub these become
 > `GitHubTask`s (check runs); for GitLab/Gitea they become
 > `GitLabTask::Forge` / `GiteaTask::Forge` carrying a forge-neutral
-> `ForgeTask` (`PostStatus`, `CreateJobSet`). Forge jobsets live in
+> `ForgeTask` (`PostStatus`, `Configured`, `CreateJobSet`). `Configured`
+> records the head's job count in `ForgeHeadConfig`. Forge jobsets live in
 > `GitHubJobSets`/`Job` like GitHub's, plus a `ForgeJobSetTarget` row; the
 > `RecorderService` posts the final `ekaci/build/{job}` commit status when such
-> a jobset concludes (`forge::jobset::report_concluded_jobsets`). Posting a
+> a jobset concludes, including through transitive failures
+> (`forge::jobset::report_after_terminal_event`). Posting a
 > successful build status makes the forge service queue its own
 > `CheckAutoMerge` for the open MR/PR of that head, which merges a pending
-> `@eka-ci merge` once every head jobset succeeded. Fork
-> MRs/PRs are not built while `require_approval` is enabled (the default).
+> `@eka-ci merge` once every configured job has a head jobset and all of
+> them succeeded. MRs/PRs of unconfigured hosts are never built, nor fork
+> MRs/PRs while `require_approval` is enabled (the default).
 
 ## Message Types
 

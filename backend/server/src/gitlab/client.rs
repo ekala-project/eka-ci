@@ -375,6 +375,10 @@ pub struct MergeMergeRequestRequest {
     pub should_remove_source_branch: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_when_pipeline_succeeds: Option<bool>,
+    /// Squash the MR's commits (subject to the project's squash option).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub squash: Option<bool>,
+    /// Only merge if the MR head is still this commit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
 }

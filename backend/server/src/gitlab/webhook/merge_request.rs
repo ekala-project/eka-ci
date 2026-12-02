@@ -5,7 +5,7 @@ use tracing::{debug, info};
 
 use super::MergeRequestPayload;
 use crate::forge::change_request::{domain_of, gitlab_mr_should_evaluate, split_namespace};
-use crate::forge::{ChangeRequest, ForgeTarget, RepoRef};
+use crate::forge::{ChangeRequest, EvalPolicy, ForgeTarget, RepoRef};
 use crate::git::GitTask;
 
 /// The change request to evaluate for a merge request hook, or `None` when
@@ -20,12 +20,21 @@ pub(super) fn change_request_for(event: &MergeRequestPayload) -> Option<ChangeRe
     let domain = domain_of(&event.project.web_url)?;
     let (owner, repo) = split_namespace(&event.project.path_with_namespace);
     let base = RepoRef { owner, repo };
-    let head = match &attrs.source {
-        Some(source) => {
-            let (owner, repo) = split_namespace(&source.path_with_namespace);
-            RepoRef { owner, repo }
-        },
-        None => base.clone(),
+    // The project ids, not the payload's optional `source`, decide
+    // whether this is a fork: a fork whose source is missing must not
+    // pass as a same-project MR.
+    let head = if attrs.source_project_id == event.project.id {
+        base.clone()
+    } else {
+        let source = attrs.source.as_ref()?;
+        let (owner, repo) = split_namespace(&source.path_with_namespace);
+        let head = RepoRef { owner, repo };
+        // Distinct projects never share a path; never report a fork as
+        // same-project even if they did.
+        if head == base {
+            return None;
+        }
+        head
     };
     Some(ChangeRequest {
         forge: ForgeTarget::GitLab {
@@ -44,21 +53,23 @@ pub(super) fn change_request_for(event: &MergeRequestPayload) -> Option<ChangeRe
 
 /// Queue the evaluation of the MR head, if this event calls for one.
 ///
-/// With `require_approval`, merge requests from forks are not built: their
-/// code is untrusted and GitLab users have no EkaCI approval flow yet.
+/// Merge requests on unconfigured hosts are not built, nor, with
+/// `require_approval`, those from forks: their code is untrusted and
+/// GitLab users have no EkaCI approval flow yet.
 pub(super) async fn maybe_queue_evaluation(
     event: &MergeRequestPayload,
-    require_approval: bool,
+    policy: &EvalPolicy,
     git_sender: &mpsc::Sender<GitTask>,
 ) -> anyhow::Result<()> {
     let Some(cr) = change_request_for(event) else {
         return Ok(());
     };
-    if require_approval && cr.is_fork() {
+    if let Some(reason) = policy.rejection(&cr) {
         info!(
-            "Not evaluating MR !{} in project {}: fork merge requests are not built while \
-             require_approval is enabled",
-            cr.number, event.project.id
+            "Not evaluating MR !{} in project {} on {}: {reason}",
+            cr.number,
+            event.project.id,
+            cr.forge.domain()
         );
         return Ok(());
     }
@@ -79,6 +90,7 @@ mod tests {
     use super::*;
 
     fn payload(action: &str, oldrev: Option<&str>, source: &str) -> MergeRequestPayload {
+        let source_project_id = if source == "group/sub/pkgs" { 15 } else { 16 };
         serde_json::from_value(json!({
             "object_kind": "merge_request",
             "user": { "id": 1, "username": "alice" },
@@ -95,7 +107,7 @@ mod tests {
                 "oldrev": oldrev,
                 "source_branch": "fix",
                 "target_branch": "main",
-                "source_project_id": 16,
+                "source_project_id": source_project_id,
                 "target_project_id": 15,
                 "source": { "path_with_namespace": source },
                 "last_commit": { "id": "c0ffee" }
@@ -140,14 +152,44 @@ mod tests {
         assert!(change_request_for(&payload("approved", None, "group/sub/pkgs")).is_none());
     }
 
+    #[test]
+    fn fork_without_source_details_is_not_evaluated() {
+        let mut fork = payload("open", None, "alice/pkgs");
+        fork.object_attributes.source = None;
+        assert!(change_request_for(&fork).is_none());
+    }
+
+    fn policy(require_approval: bool, domain: &str) -> EvalPolicy {
+        EvalPolicy {
+            require_approval,
+            domains: std::sync::Arc::new([domain.to_string()].into()),
+        }
+    }
+
     #[tokio::test]
     async fn fork_is_skipped_when_approval_required() {
         let (tx, mut rx) = mpsc::channel(2);
         let fork = payload("open", None, "alice/pkgs");
-        maybe_queue_evaluation(&fork, true, &tx).await.unwrap();
-        maybe_queue_evaluation(&fork, false, &tx).await.unwrap();
+        let domain = "gitlab.example.com";
+        maybe_queue_evaluation(&fork, &policy(true, domain), &tx)
+            .await
+            .unwrap();
+        maybe_queue_evaluation(&fork, &policy(false, domain), &tx)
+            .await
+            .unwrap();
         drop(tx);
         assert!(matches!(rx.recv().await, Some(GitTask::ForgeCheckout(_))));
+        assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn unconfigured_host_is_skipped() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let mr = payload("open", None, "group/sub/pkgs");
+        maybe_queue_evaluation(&mr, &policy(false, "other.example.com"), &tx)
+            .await
+            .unwrap();
+        drop(tx);
         assert!(rx.recv().await.is_none());
     }
 }

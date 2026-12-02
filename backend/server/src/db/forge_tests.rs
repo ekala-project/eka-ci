@@ -100,6 +100,20 @@ async fn head_jobset(
     Ok(jobset_id)
 }
 
+/// Record that the head's configuration declares `job_count` jobs, as the
+/// forge services do once the configure step completes.
+async fn configure(pool: &SqlitePool, forge: &ForgeTarget, job_count: usize) -> anyhow::Result<()> {
+    let ci = crate::github::CICheckInfo {
+        commit: HEAD.to_string(),
+        base_commit: Some("basesha".to_string()),
+        owner: "org".to_string(),
+        repo_name: "repo".to_string(),
+        branch: None,
+        forge: forge.clone(),
+    };
+    crate::forge::jobset::record_head_job_count(&ci, job_count, pool).await
+}
+
 async fn insert_mr(pool: &SqlitePool) -> anyhow::Result<()> {
     gitlab::upsert_merge_request(
         1, "org", "repo", PROJECT_ID, DOMAIN, HEAD, "main", "MR", "alice", "opened", pool,
@@ -138,6 +152,7 @@ async fn gitlab_mr_without_head_jobset_is_not_built(pool: SqlitePool) -> anyhow:
 async fn gitlab_mr_head_build_succeeds_once_all_jobs_built(pool: SqlitePool) -> anyhow::Result<()> {
     insert_mr(&pool).await?;
     let target = gitlab_target(PROJECT_ID);
+    configure(&pool, &target, 2).await?;
     head_jobset(&pool, "pkgs", ("hello", 'a', SUCCESS), Some(&target)).await?;
     let pending = drv_path('b', "world");
     head_jobset(
@@ -157,9 +172,32 @@ async fn gitlab_mr_head_build_succeeds_once_all_jobs_built(pool: SqlitePool) -> 
 }
 
 #[sqlx::test(migrations = "./sql/migrations")]
+async fn gitlab_mr_needs_a_jobset_for_every_configured_job(pool: SqlitePool) -> anyhow::Result<()> {
+    insert_mr(&pool).await?;
+    let target = gitlab_target(PROJECT_ID);
+    head_jobset(&pool, "pkgs", ("hello", 'a', SUCCESS), Some(&target)).await?;
+    assert!(
+        !mr_succeeded(&pool).await?,
+        "the configure step has not completed"
+    );
+
+    // A second job is still evaluating (or failed to evaluate).
+    configure(&pool, &target, 2).await?;
+    assert!(
+        !mr_succeeded(&pool).await?,
+        "only one of two jobs evaluated"
+    );
+
+    head_jobset(&pool, "more", ("world", 'b', SUCCESS), Some(&target)).await?;
+    assert!(mr_succeeded(&pool).await?);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./sql/migrations")]
 async fn gitlab_mr_head_build_failure_is_not_success(pool: SqlitePool) -> anyhow::Result<()> {
     insert_mr(&pool).await?;
     let target = gitlab_target(PROJECT_ID);
+    configure(&pool, &target, 1).await?;
     head_jobset(&pool, "pkgs", ("hello", 'a', FAILURE), Some(&target)).await?;
     assert!(!mr_succeeded(&pool).await?);
     Ok(())
@@ -169,6 +207,7 @@ async fn gitlab_mr_head_build_failure_is_not_success(pool: SqlitePool) -> anyhow
 async fn gitlab_mr_ignores_jobsets_of_other_targets(pool: SqlitePool) -> anyhow::Result<()> {
     insert_mr(&pool).await?;
     // Same SHA, but evaluated for another project, and as a base (no target).
+    configure(&pool, &gitlab_target(PROJECT_ID), 1).await?;
     let other = gitlab_target(PROJECT_ID + 1);
     head_jobset(&pool, "pkgs", ("hello", 'a', SUCCESS), Some(&other)).await?;
     head_jobset(&pool, "base", ("world", 'b', SUCCESS), None).await?;
@@ -186,6 +225,7 @@ async fn gitea_pr_without_head_jobset_is_not_built(pool: SqlitePool) -> anyhow::
 #[sqlx::test(migrations = "./sql/migrations")]
 async fn gitea_pr_head_build_succeeds_once_all_jobs_built(pool: SqlitePool) -> anyhow::Result<()> {
     insert_pr(&pool).await?;
+    configure(&pool, &gitea_target(), 1).await?;
     let path = drv_path('a', "hello");
     let state = DrvBuildState::Queued;
     head_jobset(&pool, "pkgs", ("hello", 'a', state), Some(&gitea_target())).await?;
@@ -201,6 +241,7 @@ async fn gitea_pr_head_build_succeeds_once_all_jobs_built(pool: SqlitePool) -> a
 #[sqlx::test(migrations = "./sql/migrations")]
 async fn gitea_pr_head_build_failure_is_not_success(pool: SqlitePool) -> anyhow::Result<()> {
     insert_pr(&pool).await?;
+    configure(&pool, &gitea_target(), 1).await?;
     head_jobset(
         &pool,
         "pkgs",
@@ -215,6 +256,7 @@ async fn gitea_pr_head_build_failure_is_not_success(pool: SqlitePool) -> anyhow:
 #[sqlx::test(migrations = "./sql/migrations")]
 async fn gitea_pr_ignores_jobsets_of_other_forges(pool: SqlitePool) -> anyhow::Result<()> {
     insert_pr(&pool).await?;
+    configure(&pool, &gitea_target(), 1).await?;
     let gitlab = gitlab_target(PROJECT_ID);
     head_jobset(&pool, "pkgs", ("hello", 'a', SUCCESS), Some(&gitlab)).await?;
     assert!(!pr_succeeded(&pool).await?);

@@ -235,6 +235,7 @@ pub async fn get_pr_by_head_sha(
             title, author, state, auto_merge_enabled
         FROM GiteaPullRequests
         WHERE head_sha = ? AND domain = ? AND owner = ? AND repo_name = ?
+        ORDER BY state = 'open' DESC
         LIMIT 1
         "#,
     )
@@ -483,7 +484,7 @@ pub async fn get_pr_changed_packages(
 ) -> Result<Vec<String>> {
     let jobsets =
         crate::db::forge::gitea_pr_head_jobsets(domain, owner, repo_name, pr_number, pool).await?;
-    crate::db::forge::head_changed_packages(&jobsets, pool).await
+    crate::db::forge::head_changed_packages(&jobsets.jobsets, pool).await
 }
 
 /// Whether every head jobset of the pull request concluded without a new
@@ -495,9 +496,9 @@ pub async fn pr_head_build_succeeded(
     pr_number: i64,
     pool: &Pool<Sqlite>,
 ) -> Result<bool> {
-    let jobsets =
+    let head =
         crate::db::forge::gitea_pr_head_jobsets(domain, owner, repo_name, pr_number, pool).await?;
-    crate::db::forge::head_build_succeeded(&jobsets, pool).await
+    crate::db::forge::head_build_succeeded(&head, pool).await
 }
 
 /// Mark a pull request as merged

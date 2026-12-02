@@ -24,6 +24,9 @@ use crate::nix::{NixEvalDrv, NixEvalError};
 pub enum ForgeTask {
     /// Post (or replace) a commit status.
     PostStatus { sha: String, status: CommitStatus },
+    /// A change-request head's configuration declares `job_count` jobs:
+    /// record it for the merge gate and post the configure status.
+    Configured { job_count: usize },
     /// Record an evaluated jobset; for a change-request head, also queue
     /// its builds and post the pending build status.
     CreateJobSet(JobsetRequest),
@@ -129,8 +132,12 @@ impl ForgeSenders {
         job_count: usize,
     ) -> Result<()> {
         if !ci.forge.is_github() {
-            let status = CommitStatus::configure_complete(job_count);
-            return self.post_head_status(ci, status).await;
+            if ci.base_commit.is_none() {
+                return Ok(());
+            }
+            return self
+                .send_forge(ci, ForgeTask::Configured { job_count })
+                .await;
         }
         let task = GitHubTask::CompleteCIConfigureGate {
             ci_check_info: Arc::clone(ci),

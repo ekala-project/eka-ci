@@ -229,8 +229,11 @@ pub struct MergeRequestRow {
     pub auto_merge_enabled: bool,
 }
 
+/// The merge request of project `project_id` on `domain` (project ids are
+/// per instance) whose head is `head_sha`, preferring an open one.
 pub async fn get_mr_by_head_sha(
     head_sha: &str,
+    domain: &str,
     project_id: i64,
     pool: &Pool<Sqlite>,
 ) -> Result<Option<MergeRequestRow>> {
@@ -240,11 +243,13 @@ pub async fn get_mr_by_head_sha(
             mr_iid, owner, repo_name, project_id, domain, head_sha, base_sha,
             title, author, state, auto_merge_enabled
         FROM GitLabMergeRequests
-        WHERE head_sha = ? AND project_id = ?
+        WHERE head_sha = ? AND domain = ? AND project_id = ?
+        ORDER BY state = 'opened' DESC
         LIMIT 1
         "#,
     )
     .bind(head_sha)
+    .bind(domain)
     .bind(project_id)
     .fetch_optional(pool)
     .await?;
@@ -477,7 +482,7 @@ pub async fn get_mr_changed_packages(
 ) -> Result<Vec<String>> {
     let jobsets =
         crate::db::forge::gitlab_mr_head_jobsets(domain, project_id, mr_iid, pool).await?;
-    crate::db::forge::head_changed_packages(&jobsets, pool).await
+    crate::db::forge::head_changed_packages(&jobsets.jobsets, pool).await
 }
 
 /// Whether every head jobset of the merge request concluded without a new
@@ -488,9 +493,8 @@ pub async fn mr_head_build_succeeded(
     mr_iid: i64,
     pool: &Pool<Sqlite>,
 ) -> Result<bool> {
-    let jobsets =
-        crate::db::forge::gitlab_mr_head_jobsets(domain, project_id, mr_iid, pool).await?;
-    crate::db::forge::head_build_succeeded(&jobsets, pool).await
+    let head = crate::db::forge::gitlab_mr_head_jobsets(domain, project_id, mr_iid, pool).await?;
+    crate::db::forge::head_build_succeeded(&head, pool).await
 }
 
 /// Mark a merge request as merged
@@ -655,7 +659,9 @@ mod tests {
         .unwrap();
 
         // Verify it was inserted
-        let mr = get_mr_by_head_sha("abc123", 100, pool).await.unwrap();
+        let mr = get_mr_by_head_sha("abc123", "gitlab.com", 100, pool)
+            .await
+            .unwrap();
         assert!(mr.is_some());
         let mr = mr.unwrap();
         assert_eq!(mr.mr_iid, 1);
@@ -688,7 +694,9 @@ mod tests {
         .unwrap();
         assert_eq!(count, 1);
 
-        let mr = get_mr_by_head_sha("abc123", 100, pool).await.unwrap();
+        let mr = get_mr_by_head_sha("abc123", "gitlab.com", 100, pool)
+            .await
+            .unwrap();
         assert!(mr.is_some());
         assert_eq!(mr.unwrap().title, "Updated Title");
     }

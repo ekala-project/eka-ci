@@ -164,7 +164,10 @@ pub(super) async fn handle_check_auto_merge(
         owner,
         repo_name,
         pr_number,
-        merge_method,
+        MergeTarget {
+            method: merge_method,
+            head_sha: &pr.head_sha,
+        },
         pending_cmt_merge.as_ref(),
         db_service,
     )
@@ -211,6 +214,14 @@ async fn cancel_drifted_comment_merge(
     Ok(())
 }
 
+/// How and at which commit to merge.
+struct MergeTarget<'a> {
+    method: &'a str,
+    /// The head the build gate passed for; Gitea refuses the merge if
+    /// the PR moved on since.
+    head_sha: &'a str,
+}
+
 /// Execute the merge + record post-conditions. Infallible at the
 /// caller level — a failed merge is logged and swallowed.
 async fn auto_merge_execute(
@@ -219,19 +230,20 @@ async fn auto_merge_execute(
     owner: &str,
     repo_name: &str,
     pr_number: i64,
-    merge_method: &str,
+    target: MergeTarget<'_>,
     pending_cmt_merge: Option<&crate::db::gitea::CommentMergeRequest>,
     db_service: &DbService,
 ) {
     info!(
-        "Auto-merging PR #{} in {}/{} on {} using method '{}'",
-        pr_number, owner, repo_name, domain, merge_method
+        "Auto-merging PR #{} in {}/{} on {} at {} using method '{}'",
+        pr_number, owner, repo_name, domain, target.head_sha, target.method
     );
 
     let merge_request = crate::gitea::client::MergePullRequestRequest {
-        merge_method: merge_method.to_string(),
+        merge_method: target.method.to_string(),
         merge_message_field: None,
         merge_title_field: None,
+        head_commit_id: Some(target.head_sha.to_string()),
     };
 
     match client

@@ -259,7 +259,10 @@ pub(super) async fn handle_gitlab_webhook(
             gitlab_sender.clone(),
             state.db_service,
             state.channels,
-            state.require_approval,
+            crate::forge::EvalPolicy {
+                require_approval: state.require_approval,
+                domains: state.forge_domains.gitlab.clone(),
+            },
         )
         .await;
     } else {
@@ -383,7 +386,10 @@ pub(super) async fn handle_gitea_webhook(
             gitea_sender.clone(),
             state.db_service,
             state.channels,
-            state.require_approval,
+            crate::forge::EvalPolicy {
+                require_approval: state.require_approval,
+                domains: state.forge_domains.gitea.clone(),
+            },
         )
         .await;
     } else {

@@ -479,7 +479,12 @@ pub enum MergeMethodCheck {
     NotAllowed { allowed: Vec<String> },
 }
 
-/// Validate a merge method against project settings
+/// Validate a merge method requested for a GitLab merge request.
+///
+/// Methods use the forge-neutral names of `@eka-ci merge [method]`. GitLab
+/// has no per-merge equivalent of GitHub's merge/rebase choice (the
+/// project's merge method decides), only a per-merge `squash` flag; see
+/// [`squash_for_method`].
 pub async fn validate_merge_method(
     _client: &GitLabClient,
     project_id: i64,
@@ -489,28 +494,25 @@ pub async fn validate_merge_method(
         "Validating merge method '{}' for project {}",
         method, project_id
     );
+    if squash_for_method(method).is_some() {
+        return Ok(MergeMethodCheck::Ok);
+    }
+    Ok(MergeMethodCheck::NotAllowed {
+        allowed: ["merge", "squash", "rebase"].map(String::from).to_vec(),
+    })
+}
 
-    // GitLab supports three merge methods:
-    // - "merge" - creates a merge commit
-    // - "rebase_merge" - rebases then creates a merge commit
-    // - "ff" - fast-forward merge (if possible)
-    //
-    // For now, accept all standard methods since GitLab doesn't have
-    // repository-level restrictions on merge methods like GitHub does.
-    // Individual projects may have preferences, but those are not enforced via API.
-
+/// GitLab `squash` flag for a merge method, or `None` if unknown.
+///
+/// `squash` squashes; `merge` and `rebase` merge with the project's
+/// configured merge method (merge commit, semi-linear or fast-forward).
+/// GitLab's own method names (`rebase_merge`, `ff`) are accepted as
+/// stored preferences.
+pub fn squash_for_method(method: &str) -> Option<bool> {
     match method {
-        "merge" | "rebase_merge" | "ff" => Ok(MergeMethodCheck::Ok),
-        _ => {
-            // Unknown method - return allowed methods
-            Ok(MergeMethodCheck::NotAllowed {
-                allowed: vec![
-                    "merge".to_string(),
-                    "rebase_merge".to_string(),
-                    "ff".to_string(),
-                ],
-            })
-        },
+        "squash" => Some(true),
+        "merge" | "rebase" | "rebase_merge" | "ff" => Some(false),
+        _ => None,
     }
 }
 

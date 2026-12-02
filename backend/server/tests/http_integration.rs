@@ -140,11 +140,12 @@ async fn create_test_server_with_options(
     let web_service = WebService::bind_to_address(
         &socket,
         git_sender,
-        None, // no GitHub sender
-        None, // no GitLab sender
-        None, // no Gitea sender
-        None, // no ingress sender
-        None, // no octocrab
+        None,               // no GitHub sender
+        None,               // no GitLab sender
+        None,               // no Gitea sender
+        Default::default(), // no GitLab/Gitea instances
+        None,               // no ingress sender
+        None,               // no octocrab
         scheduler.metrics_registry(),
         false, // no approval required
         false, // no merge queue approval required

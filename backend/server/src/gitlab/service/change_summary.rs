@@ -100,26 +100,30 @@ pub(super) async fn handle_create_change_summary_comment(
     let markdown = summary.markdown;
 
     // Look up the MR by head SHA to get the MR IID
-    let mr =
-        match crate::db::gitlab::get_mr_by_head_sha(&ci_info.commit, ci_info.project_id, db_pool)
-            .await
-        {
-            Ok(Some(mr)) => mr,
-            Ok(None) => {
-                debug!(
-                    "No MR found for commit {} in project {}; skipping change-summary comment",
-                    &ci_info.commit, ci_info.project_id
-                );
-                return Ok(());
-            },
-            Err(e) => {
-                warn!(
-                    "Failed to look up MR for commit {}: {:?}",
-                    &ci_info.commit, e
-                );
-                return Ok(());
-            },
-        };
+    let mr = match crate::db::gitlab::get_mr_by_head_sha(
+        &ci_info.commit,
+        &ci_info.domain,
+        ci_info.project_id,
+        db_pool,
+    )
+    .await
+    {
+        Ok(Some(mr)) => mr,
+        Ok(None) => {
+            debug!(
+                "No MR found for commit {} in project {}; skipping change-summary comment",
+                &ci_info.commit, ci_info.project_id
+            );
+            return Ok(());
+        },
+        Err(e) => {
+            warn!(
+                "Failed to look up MR for commit {}: {:?}",
+                &ci_info.commit, e
+            );
+            return Ok(());
+        },
+    };
 
     // Post or update the sticky change summary comment
     let marker = format!("<!-- eka-ci-change-summary-{} -->", job);

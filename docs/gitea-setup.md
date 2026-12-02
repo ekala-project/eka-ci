@@ -37,6 +37,10 @@ domain = "gitea.example.com"   # without protocol
 token = "a1b2c3d4e5f6..."
 ```
 
+Only pull requests of configured instances are built: a hook whose repository URL names
+another host is ignored. Repositories are cloned anonymously over HTTPS, so the target
+repository (and the source repository of a fork PR) must be publicly readable.
+
 `token` is required for every `[[gitea_instances]]` entry. Repeat the block for more
 instances.
 
@@ -142,8 +146,9 @@ so the mention may start any line of the comment and matching is case-insensitiv
 `@eka-ci merge` is accepted from users with write access to the repository, or from a
 maintainer of every changed package. It is pinned to the PR head at the time of the
 comment (a later push cancels it) and merges once every `ekaci/build/{job}` status of
-that head succeeded. PRs that change no package are not merged. Approval-based
-auto-merge (merging once package maintainers approve) cannot be enabled for Gitea yet.
+that head succeeded, and is refused if the PR head moved after its builds passed. PRs
+that change no package are not merged. Approval-based auto-merge (merging once package
+maintainers approve) cannot be enabled for Gitea yet.
 
 ## Troubleshooting
 

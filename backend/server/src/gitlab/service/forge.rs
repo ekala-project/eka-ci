@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use tracing::{debug, warn};
 
 use super::GitLabService;
-use crate::forge::jobset::{JobsetDeps, create_forge_jobset};
+use crate::forge::jobset::{JobsetDeps, create_forge_jobset, record_head_job_count};
 use crate::forge::{CommitStatus, ForgeTarget, ForgeTask};
 use crate::github::CICheckInfo;
 use crate::gitlab::types::GitLabTask;
@@ -13,6 +13,11 @@ impl GitLabService {
     pub(super) async fn handle_forge_task(&self, ci: &CICheckInfo, task: &ForgeTask) -> Result<()> {
         match task {
             ForgeTask::PostStatus { sha, status } => self.report_status(ci, sha, status).await,
+            ForgeTask::Configured { job_count } => {
+                record_head_job_count(ci, *job_count, &self.db_service.pool).await?;
+                let status = CommitStatus::configure_complete(*job_count);
+                self.report_status(ci, &ci.commit, &status).await
+            },
             ForgeTask::CreateJobSet(request) => {
                 let deps = JobsetDeps {
                     db_service: &self.db_service,
@@ -52,7 +57,7 @@ impl GitLabService {
             return;
         };
         let pool = &self.db_service.pool;
-        let mr = match crate::db::gitlab::get_mr_by_head_sha(sha, *project_id, pool).await {
+        let mr = match crate::db::gitlab::get_mr_by_head_sha(sha, domain, *project_id, pool).await {
             Ok(Some(mr)) if mr.state == "opened" => mr,
             Ok(_) => return,
             Err(e) => {
