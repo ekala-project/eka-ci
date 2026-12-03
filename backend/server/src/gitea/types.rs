@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::model::DrvId;
 use crate::db::model::build_event::DrvBuildState;
 use crate::github::JobDifference; // Reuse from GitHub
-use crate::nix::{NixEvalDrv, NixEvalError};
+use crate::nix::NixEvalError;
 
 /// Information needed to create a CI check for Gitea
 /// Gitea uses a GitHub-compatible API, so this is similar to GitHub's CICheckInfo
@@ -35,11 +35,10 @@ pub enum GiteaTask {
         increase_percent: f64,
         threshold_percent: f64,
     },
-    CreateJobSet {
-        ci_info: Arc<GiteaCIInfo>,
-        name: String,
-        jobs: Vec<NixEvalDrv>,
-        config_json: Option<String>,
+    /// Forge-neutral work from the evaluation pipeline (statuses, jobsets).
+    Forge {
+        ci_info: Arc<crate::github::CICheckInfo>,
+        task: crate::forge::ForgeTask,
     },
     CreateCIConfigureGate {
         ci_info: Arc<GiteaCIInfo>,

@@ -11,7 +11,7 @@ use tracing::{debug, info, warn};
 use crate::channels::types::ChannelTask;
 use crate::db::DbService;
 use crate::db::model::{build_event, drv_id};
-use crate::github::GitHubTask;
+use crate::forge::ForgeSenders;
 use crate::graph::{GraphCommand, GraphServiceHandle};
 use crate::hooks::types::HookTask;
 use crate::scheduler::ingress::{BuildabilityQueue, IngressTask};
@@ -41,7 +41,7 @@ pub struct RecorderTask {
 pub struct RecorderService {
     db_service: DbService,
     recorder_receiver: mpsc::Receiver<RecorderTask>,
-    github_sender: Option<mpsc::Sender<GitHubTask>>,
+    forges: ForgeSenders,
     websocket_sender: Option<broadcast::Sender<ServerEvent>>,
     graph_command_sender: mpsc::Sender<GraphCommand>,
     graph_handle: GraphServiceHandle,
@@ -66,7 +66,8 @@ pub(super) struct RecorderWorker {
     buildability: BuildabilityQueue,
     recorder_receiver: mpsc::Receiver<RecorderTask>,
     db_service: DbService,
-    github_sender: Option<mpsc::Sender<GitHubTask>>,
+    /// GitHub check runs, and GitLab/Gitea jobset statuses.
+    forges: ForgeSenders,
     websocket_sender: Option<broadcast::Sender<ServerEvent>>,
     graph_command_sender: mpsc::Sender<GraphCommand>,
     graph_handle: GraphServiceHandle,
@@ -82,7 +83,7 @@ pub(super) struct RecorderWorker {
 impl RecorderService {
     pub fn init(
         db_service: DbService,
-        github_sender: Option<mpsc::Sender<GitHubTask>>,
+        forges: ForgeSenders,
         websocket_sender: Option<broadcast::Sender<ServerEvent>>,
         graph_command_sender: mpsc::Sender<GraphCommand>,
         graph_handle: GraphServiceHandle,
@@ -98,7 +99,7 @@ impl RecorderService {
         let res = Self {
             db_service,
             recorder_receiver,
-            github_sender,
+            forges,
             websocket_sender,
             graph_command_sender,
             graph_handle,
@@ -123,7 +124,7 @@ impl RecorderService {
             ingress_sender,
             buildability,
             self.recorder_receiver,
-            self.github_sender,
+            self.forges,
             self.websocket_sender,
             self.graph_command_sender,
             self.graph_handle,
@@ -147,7 +148,7 @@ impl RecorderWorker {
         ingress_sender: mpsc::Sender<IngressTask>,
         buildability: BuildabilityQueue,
         recorder_receiver: mpsc::Receiver<RecorderTask>,
-        github_sender: Option<mpsc::Sender<GitHubTask>>,
+        forges: ForgeSenders,
         websocket_sender: Option<broadcast::Sender<ServerEvent>>,
         graph_command_sender: mpsc::Sender<GraphCommand>,
         graph_handle: GraphServiceHandle,
@@ -159,13 +160,13 @@ impl RecorderWorker {
         channel_sender: Option<mpsc::Sender<ChannelTask>>,
         pool: sqlx::SqlitePool,
     ) -> Self {
-        let size_checker = size_checks::SizeChecker::new(pool.clone(), github_sender.clone());
+        let size_checker = size_checks::SizeChecker::new(pool.clone(), forges.github.clone());
         Self {
             db_service,
             ingress_sender,
             buildability,
             recorder_receiver,
-            github_sender,
+            forges,
             websocket_sender,
             graph_command_sender,
             graph_handle,

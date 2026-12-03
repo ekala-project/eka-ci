@@ -83,11 +83,11 @@ async fn create_test_server_with_options(
     let scheduler = SchedulerService::new(
         ctx.db_service.clone(),
         ctx.logs_dir.clone(),
-        vec![], // no remote builders
-        None,   // no GitHub integration
-        30,     // 30 second no-output timeout
-        3600,   // 1 hour absolute build cap (M5)
-        None,   // no WebSocket broadcast
+        vec![],             // no remote builders
+        Default::default(), // no forge integration
+        30,                 // 30 second no-output timeout
+        3600,               // 1 hour absolute build cap (M5)
+        None,               // no WebSocket broadcast
         graph_command_sender.clone(),
         graph_handle.clone(),
         metrics_registry.clone(),
@@ -140,11 +140,12 @@ async fn create_test_server_with_options(
     let web_service = WebService::bind_to_address(
         &socket,
         git_sender,
-        None, // no GitHub sender
-        None, // no GitLab sender
-        None, // no Gitea sender
-        None, // no ingress sender
-        None, // no octocrab
+        None,               // no GitHub sender
+        None,               // no GitLab sender
+        None,               // no Gitea sender
+        Default::default(), // no GitLab/Gitea instances
+        None,               // no ingress sender
+        None,               // no octocrab
         scheduler.metrics_registry(),
         false, // no approval required
         false, // no merge queue approval required

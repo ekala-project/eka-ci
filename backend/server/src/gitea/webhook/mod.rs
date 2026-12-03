@@ -1,4 +1,4 @@
-pub mod comment_command;
+mod pull_request;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use tracing::{debug, info, warn};
 use crate::channels::match_push_channels;
 use crate::config::{ChannelConfig, ChannelForge};
 use crate::db::DbService;
+use crate::forge::EvalPolicy;
 use crate::git::{GitProtocol, GitRepo, GitTask, GitWorkspace};
 use crate::gitea::GiteaTask;
 
@@ -38,8 +39,16 @@ struct PullRequestData {
 struct BranchRef {
     sha: String,
     #[serde(rename = "ref")]
-    #[allow(dead_code)]
     ref_name: String,
+    /// Repository the branch lives in (the fork, for fork PRs).
+    #[serde(default)]
+    repo: Option<BranchRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BranchRepo {
+    owner: User,
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,7 +121,7 @@ struct CommitUser {
 /// - Uses X-Gitea-Event header instead of X-GitHub-Event
 /// - Similar but not identical payload structures
 /// - Self-hosted instances have domain-specific configuration
-/// - Newer versions support check runs, older versions use commit statuses
+/// - Results are reported through commit statuses
 pub async fn handle_webhook_payload(
     event_type: &str,
     payload: serde_json::Value,
@@ -120,12 +129,19 @@ pub async fn handle_webhook_payload(
     gitea_sender: mpsc::Sender<GiteaTask>,
     db_service: DbService,
     channels: Arc<HashMap<String, ChannelConfig>>,
+    policy: EvalPolicy,
 ) {
     debug!("Received Gitea webhook event: {}", event_type);
 
     match event_type {
         "pull_request" => {
-            if let Err(e) = handle_pull_request_event(payload, gitea_sender, db_service).await {
+            let context = PullRequestContext {
+                git_sender: &git_sender,
+                gitea_sender,
+                db_service,
+                policy,
+            };
+            if let Err(e) = handle_pull_request_event(payload, context).await {
                 warn!("Failed to handle pull request event: {:?}", e);
             }
         },
@@ -149,12 +165,26 @@ pub async fn handle_webhook_payload(
     }
 }
 
-async fn handle_pull_request_event(
-    payload: serde_json::Value,
+/// What a pull request event needs besides its payload.
+struct PullRequestContext<'a> {
+    git_sender: &'a mpsc::Sender<GitTask>,
     gitea_sender: mpsc::Sender<GiteaTask>,
     db_service: DbService,
+    policy: EvalPolicy,
+}
+
+async fn handle_pull_request_event(
+    payload: serde_json::Value,
+    context: PullRequestContext<'_>,
 ) -> anyhow::Result<()> {
+    let PullRequestContext {
+        git_sender,
+        gitea_sender,
+        db_service,
+        policy,
+    } = context;
     let event: PullRequestPayload = serde_json::from_value(payload)?;
+    pull_request::maybe_queue_evaluation(&event, &policy, git_sender).await?;
 
     let domain = extract_domain(&event.repository.html_url);
     let owner = &event.repository.owner.login;
@@ -178,7 +208,7 @@ async fn handle_pull_request_event(
 
     // Trigger auto-merge check on certain actions
     match event.action.as_str() {
-        "opened" | "synchronize" | "reopened" => {
+        "opened" | "synchronized" | "synchronize" | "reopened" => {
             info!(
                 "Triggering auto-merge check for PR #{} in {}/{}",
                 pr_number, owner, repo_name
@@ -232,7 +262,8 @@ async fn handle_issue_comment_event(
     }
 
     // Check if this is a merge command
-    if let Some(command) = comment_command::parse_comment_command(&event.comment.body) {
+    if let Some(command) = crate::forge::comment_command::parse_comment_command(&event.comment.body)
+    {
         let domain = extract_domain(&event.repository.html_url);
 
         info!(
@@ -370,10 +401,5 @@ async fn handle_push_event(
 
 /// Extract domain from Gitea repository HTML URL
 fn extract_domain(html_url: &str) -> String {
-    html_url
-        .strip_prefix("https://")
-        .or_else(|| html_url.strip_prefix("http://"))
-        .and_then(|s| s.split('/').next())
-        .unwrap_or("gitea.local")
-        .to_string()
+    crate::forge::change_request::domain_of(html_url).unwrap_or_else(|| "gitea.local".to_string())
 }

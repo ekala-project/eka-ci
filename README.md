@@ -62,8 +62,8 @@ Rows marked *experimental* exist in the code but do not work end to end yet.
 ### Forge Integration
 
 - **GitHub**: webhooks, check runs, merge queue, PR comment commands, OAuth login for the web UI
-- **GitLab** (*experimental*): webhooks are accepted and merge requests are recorded; no builds, statuses or change summaries yet
-- **Gitea** (*experimental*): webhooks are accepted and pull requests are recorded; no builds, statuses or change summaries yet
+- **GitLab** (*experimental*): merge requests are evaluated and built, results reported as commit statuses, `@eka-ci merge` merges once builds pass; no change summaries or approval-based auto-merge yet
+- **Gitea** (*experimental*): pull requests are evaluated and built, results reported as commit statuses, `@eka-ci merge` merges once builds pass; no change summaries or approval-based auto-merge yet
 - Multiple `[[github_apps]]`: each repository is routed to the app installed on it whose permissions admit it
 - Lazy check-run creation: only surfaces new, changed, or failed builds to reduce noise
 

@@ -1,14 +1,12 @@
 # Gitea Setup Guide (Experimental)
 
-> **Experimental.** Gitea support is not functional end to end yet. Eka CI accepts and
-> verifies Gitea webhooks and records pull requests, but it does **not** evaluate or build
-> pull requests, and it reports no commit statuses, check runs or change summaries to
-> Gitea. Because nothing is built, `@eka-ci merge` requests are recorded but never
-> complete. Release-channel promotion is GitHub-only. Use [GitHub](github-app-setup.md)
-> for production CI.
+> **Experimental.** Eka CI evaluates and builds Gitea pull requests and reports the results
+> as commit statuses, but several features are still GitHub-only: change-summary
+> comments, check runs, custom checks, AI review skills, per-package statuses, the eval
+> reconciler, release-channel promotion and approval-based auto-merge. While
+> `require_approval` is enabled (the default), PRs from forks are not built. Use [GitHub](github-app-setup.md) for production CI.
 
-This page describes the configuration that exists today, so you can wire up a Gitea
-instance ahead of full support.
+This page describes how to wire up a Gitea instance and what works today.
 
 ## What works today
 
@@ -16,10 +14,11 @@ instance ahead of full support.
 |---|---|
 | Webhook endpoint `/gitea/webhook` with `X-Gitea-Signature` (HMAC-SHA256) verification | Works |
 | Pull request events: the PR is stored | Works |
-| Issue comment events: `@eka-ci merge [method\|cancel]` is parsed and queued | Works, but no merge can complete |
+| Issue comment events: `@eka-ci merge [method\|cancel]` merges once the PR head built | Works |
 | Pull request review events | Ignored |
-| Evaluating and building pull requests | Not implemented |
-| Commit statuses, check runs, change-summary comments | Not implemented |
+| Evaluating and building pull requests | Works (fork PRs are skipped while `require_approval` is on) |
+| Commit statuses (`ekaci/configure`, `ekaci/eval/{job}`, `ekaci/build/{job}`) | Works |
+| Check runs (Gitea has no check-runs API), change-summary comments | Not implemented |
 | Release channels | GitHub only |
 
 ## Step 1: Create an access token
@@ -37,6 +36,10 @@ Add the instance to `ekaci.toml`:
 domain = "gitea.example.com"   # without protocol
 token = "a1b2c3d4e5f6..."
 ```
+
+Only pull requests of configured instances are built: a hook whose repository URL names
+another host is ignored. Repositories are cloned anonymously over HTTPS, so the target
+repository (and the source repository of a fork PR) must be publicly readable.
 
 `token` is required for every `[[gitea_instances]]` entry. Repeat the block for more
 instances.
@@ -104,12 +107,32 @@ Repositories use the same `.ekaci/config.json` as on GitHub; see
 }
 ```
 
-The file is not yet acted on for Gitea pull requests.
+## Pull request evaluation
+
+Eka CI evaluates the PR head on these pull request actions:
+
+- **opened** - start CI for a new PR
+- **synchronized** - rebuild when commits are added
+- **reopened** - restart CI when the PR is reopened
+
+## Commit statuses
+
+Gitea has no check-runs API, so Eka CI always uses the commit status API. Eka CI posts these statuses on the head commit:
+
+| Context | Meaning |
+|---------|---------|
+| `ekaci/configure` | `.ekaci/config.json` was read |
+| `ekaci/eval/{job}` | the job evaluated without errors |
+| `ekaci/build/{job}` | every new or changed package of the job built |
+
+`ekaci/build/{job}` stays pending while builds run and turns to success or failure once
+every build of the job concluded. Require the contexts you care about in your branch
+protection settings.
 
 ## Comment commands
 
-The comment syntax matches [GitHub](pr-commands.md), with two differences: on Gitea the
-comment must **start** with the command, and matching is case-sensitive (lowercase).
+The comment syntax matches [GitHub](pr-commands.md); every forge uses the same parser,
+so the mention may start any line of the comment and matching is case-insensitive.
 
 ```
 @eka-ci merge
@@ -119,6 +142,13 @@ comment must **start** with the command, and matching is case-sensitive (lowerca
 
 `merge`, `squash` and `rebase` are accepted methods. There are no `retry`, `cancel`
 (build) or `status` commands.
+
+`@eka-ci merge` is accepted from users with write access to the repository, or from a
+maintainer of every changed package. It is pinned to the PR head at the time of the
+comment (a later push cancels it) and merges once every `ekaci/build/{job}` status of
+that head succeeded, and is refused if the PR head moved after its builds passed. PRs
+that change no package are not merged. Approval-based auto-merge (merging once package
+maintainers approve) cannot be enabled for Gitea yet.
 
 ## Troubleshooting
 

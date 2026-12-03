@@ -235,6 +235,7 @@ pub async fn get_pr_by_head_sha(
             title, author, state, auto_merge_enabled
         FROM GiteaPullRequests
         WHERE head_sha = ? AND domain = ? AND owner = ? AND repo_name = ?
+        ORDER BY state = 'open' DESC
         LIMIT 1
         "#,
     )
@@ -472,7 +473,8 @@ pub async fn get_pull_request_row(
     Ok(pr)
 }
 
-/// Get all changed package attribute paths for a pull request
+/// Attribute paths of the new or changed packages built for the pull
+/// request's head (see [`crate::db::forge::head_changed_packages`]).
 pub async fn get_pr_changed_packages(
     domain: &str,
     owner: &str,
@@ -480,42 +482,13 @@ pub async fn get_pr_changed_packages(
     pr_number: i64,
     pool: &Pool<Sqlite>,
 ) -> Result<Vec<String>> {
-    // Get the PR's head_sha jobset
-    let jobset_id: Option<i64> = sqlx::query_scalar(
-        "SELECT gjs.ROWID FROM GiteaPullRequests pr
-         JOIN GiteaJobSets gjs ON pr.head_sha = gjs.sha
-         WHERE pr.domain = ? AND pr.owner = ? AND pr.repo_name = ? AND pr.pr_number = ?
-         AND gjs.domain = ? AND gjs.owner = ? AND gjs.repo_name = ?
-         LIMIT 1",
-    )
-    .bind(domain)
-    .bind(owner)
-    .bind(repo_name)
-    .bind(pr_number)
-    .bind(domain)
-    .bind(owner)
-    .bind(repo_name)
-    .fetch_optional(pool)
-    .await?;
-
-    let Some(jobset_id) = jobset_id else {
-        return Ok(vec![]);
-    };
-
-    // Get all unique attribute paths from job_difference for this jobset
-    let attr_paths: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT attr_path FROM job_difference
-         WHERE jobset = ?
-         ORDER BY attr_path",
-    )
-    .bind(jobset_id)
-    .fetch_all(pool)
-    .await?;
-
-    Ok(attr_paths)
+    let jobsets =
+        crate::db::forge::gitea_pr_head_jobsets(domain, owner, repo_name, pr_number, pool).await?;
+    crate::db::forge::head_changed_packages(&jobsets.jobsets, pool).await
 }
 
-/// Check if the pull request's head commit has successfully built
+/// Whether every head jobset of the pull request concluded without a new
+/// or changed package failing.
 pub async fn pr_head_build_succeeded(
     domain: &str,
     owner: &str,
@@ -523,36 +496,9 @@ pub async fn pr_head_build_succeeded(
     pr_number: i64,
     pool: &Pool<Sqlite>,
 ) -> Result<bool> {
-    let jobset_id: Option<i64> = sqlx::query_scalar(
-        "SELECT gjs.ROWID FROM GiteaPullRequests pr
-         JOIN GiteaJobSets gjs ON pr.head_sha = gjs.sha
-         WHERE pr.domain = ? AND pr.owner = ? AND pr.repo_name = ? AND pr.pr_number = ?
-         AND gjs.domain = ? AND gjs.owner = ? AND gjs.repo_name = ?
-         LIMIT 1",
-    )
-    .bind(domain)
-    .bind(owner)
-    .bind(repo_name)
-    .bind(pr_number)
-    .bind(domain)
-    .bind(owner)
-    .bind(repo_name)
-    .fetch_optional(pool)
-    .await?;
-
-    let Some(jobset_id) = jobset_id else {
-        return Ok(false);
-    };
-
-    if !crate::db::github::all_jobs_concluded(jobset_id, pool).await? {
-        return Ok(false);
-    }
-
-    if crate::db::github::jobset_has_new_or_changed_failures(jobset_id, pool).await? {
-        return Ok(false);
-    }
-
-    Ok(true)
+    let head =
+        crate::db::forge::gitea_pr_head_jobsets(domain, owner, repo_name, pr_number, pool).await?;
+    crate::db::forge::head_build_succeeded(&head, pool).await
 }
 
 /// Mark a pull request as merged

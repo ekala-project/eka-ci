@@ -241,9 +241,12 @@ modules and crates: `graph`, `change_summary`, `auto_merge`, and the
 
 - **GitHub** is the supported forge: a GitHub App with check runs,
   HMAC-SHA256 webhook verification and GitHub OAuth for the web UI.
-- **GitLab and Gitea are experimental.** Webhooks are accepted and
-  verified and MR/PR rows are stored, but builds, statuses and change
-  summaries do not work end to end yet.
+- **GitLab and Gitea are experimental.** Merge/pull requests are
+  evaluated and built through the shared pipeline and reported as
+  `ekaci/*` commit statuses; `@eka-ci merge` merges once the head's
+  builds succeeded. Change summaries, custom checks, skills,
+  per-package statuses, approval-based auto-merge and the eval
+  reconciler do not work yet, and fork MRs/PRs are not built while `require_approval` is on.
 - Release-channel promotion is GitHub-only.
 - Multiple `[[github_apps]]`: permission checks consider every app, but
   API credentials come only from the first configured app.

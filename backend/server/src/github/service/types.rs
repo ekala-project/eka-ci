@@ -160,6 +160,9 @@ pub struct CICheckInfo {
     /// a base-branch evaluation provide the size-check baselines.
     #[serde(default)]
     pub branch: Option<String>,
+    /// Forge the commit belongs to; statuses and check runs go there.
+    #[serde(default)]
+    pub forge: crate::forge::ForgeTarget,
 }
 
 impl CICheckInfo {
@@ -184,6 +187,7 @@ impl CICheckInfo {
             owner,
             repo_name,
             branch: Some(pr.base.ref_field.clone()),
+            forge: crate::forge::ForgeTarget::GitHub,
         })
     }
 
@@ -209,6 +213,7 @@ impl CICheckInfo {
             owner,
             repo_name,
             branch: None,
+            forge: crate::forge::ForgeTarget::GitHub,
         })
     }
 
