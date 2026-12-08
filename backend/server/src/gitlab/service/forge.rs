@@ -22,7 +22,7 @@ impl GitLabService {
                 let deps = JobsetDeps {
                     db_service: &self.db_service,
                     graph_handle: &self.graph_handle,
-                    ingress_sender: self.ingress_sender.as_ref(),
+                    eval_queue: self.eval_queue.as_ref(),
                 };
                 if let Some(status) = create_forge_jobset(&deps, ci, request).await? {
                     self.report_status(ci, &ci.commit, &status).await?;

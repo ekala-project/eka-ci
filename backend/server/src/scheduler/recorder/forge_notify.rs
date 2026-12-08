@@ -7,9 +7,8 @@ use tracing::warn;
 use super::{RecorderTask, RecorderWorker};
 use crate::channels::types::ChannelTask;
 use crate::config::ChannelForge;
-use crate::db::model::{build_event, drv_id};
+use crate::db::model::drv_id;
 use crate::github::GitHubTask;
-use crate::scheduler::ingress::IngressTask;
 
 impl RecorderWorker {
     /// Send GitHub check-run updates, jobset completion notifications, and
@@ -20,9 +19,6 @@ impl RecorderWorker {
         task: &RecorderTask,
         job_infos: &[crate::db::github::JobInfo],
     ) -> anyhow::Result<()> {
-        use build_event::*;
-        use {DrvBuildResult as DBR, DrvBuildState as DBS};
-
         // GitLab/Gitea jobsets report a commit status once concluded.
         if task.result.is_terminal() {
             let jobset_ids: Vec<i64> = job_infos.iter().map(|j| j.jobset_id).collect();
@@ -88,32 +84,10 @@ impl RecorderWorker {
             }
         }
 
-        // When a drv with check_runs completes, re-dispatch
-        // other queued drvs in the same jobset(s) for build
-        // re-evaluation. This handles the cascade when icu78
-        // completes and its dependents become buildable.
-        if has_check_runs && task.result == DBS::Completed(DBR::Success) {
-            for job_info in job_infos {
-                let queued_jobs = self
-                    .db_service
-                    .get_new_or_changed_jobs(job_info.jobset_id)
-                    .await?;
-                for queued_job in queued_jobs {
-                    // Only re-dispatch drvs that are still queued
-                    if let Some(drv_entry) = self.db_service.get_drv(&queued_job.drv_path).await? {
-                        if matches!(drv_entry.build_state, DBS::Queued) {
-                            let drv_id = Arc::new(queued_job.drv_path);
-                            if let Err(e) = self
-                                .ingress_sender
-                                .try_send(IngressTask::EvalRequest(drv_id))
-                            {
-                                warn!("ingress queue full, dropped EvalRequest re-dispatch: {}", e);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // Dependents that this completion unblocks are re-checked through
+        // the buildability queue (see `handle_recorder_request`). Do not
+        // re-dispatch the rest of the jobset here: one success used to
+        // fan out into an EvalRequest per queued job, flooding ingress.
 
         // Check if this drv completion concludes any jobsets
         // Only check if we've reached a terminal state

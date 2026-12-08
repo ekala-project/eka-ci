@@ -12,7 +12,7 @@ use crate::gitea::GiteaClient;
 use crate::gitea::types::GiteaTask;
 use crate::graph::GraphServiceHandle;
 use crate::metrics::ChangeSummaryMetrics;
-use crate::scheduler::IngressTask;
+use crate::scheduler::EvalQueue;
 use crate::services::{AsyncService, TaskJournal};
 
 mod auto_merge;
@@ -41,7 +41,7 @@ pub struct GiteaService {
     /// Graph handle for rebuild impact analysis and build dispatch
     graph_handle: GraphServiceHandle,
     /// Queues the builds of pull request jobsets
-    ingress_sender: Option<mpsc::Sender<IngressTask>>,
+    eval_queue: Option<EvalQueue>,
     /// Optional metrics for observability
     change_summary_metrics: Option<Arc<ChangeSummaryMetrics>>,
     /// Gitea API clients per domain (self-hosted instances)
@@ -57,7 +57,7 @@ impl GiteaService {
         graph_handle: GraphServiceHandle,
         change_summary_metrics: Option<Arc<ChangeSummaryMetrics>>,
         gitea_configs: &HashMap<String, crate::config::GiteaInstanceConfig>,
-        ingress_sender: Option<mpsc::Sender<IngressTask>>,
+        eval_queue: Option<EvalQueue>,
     ) -> Result<Self> {
         let (gitea_sender, gitea_receiver) = mpsc::channel(100);
 
@@ -98,7 +98,7 @@ impl GiteaService {
             eval_checks: Mutex::new(HashMap::new()),
             change_summary_checks: Mutex::new(HashMap::new()),
             graph_handle,
-            ingress_sender,
+            eval_queue,
             change_summary_metrics,
             gitea_clients: Mutex::new(gitea_clients),
             journal: TaskJournal::new(pool, "gitea"),

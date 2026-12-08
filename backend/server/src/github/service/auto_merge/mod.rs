@@ -213,32 +213,20 @@ impl GitHubService {
         );
 
         // Best-effort notifications
-        if let Err(e) = self
-            .github_sender
-            .send(GitHubTask::CommentMergeDriftCancelled {
-                owner: owner.to_string(),
-                repo_name: repo_name.to_string(),
-                pr_number,
-                expected_sha: cmr.sha.clone(),
-                actual_sha: current_head.to_string(),
-                requester_login: cmr.requester_login.clone(),
-            })
-            .await
-        {
-            warn!("Failed to send CommentMergeDriftCancelled task: {:?}", e);
-        }
-        if let Err(e) = self
-            .github_sender
-            .send(GitHubTask::ReactToComment {
-                owner: owner.to_string(),
-                repo_name: repo_name.to_string(),
-                comment_id: cmr.comment_id,
-                content: "confused".to_string(),
-            })
-            .await
-        {
-            warn!("Failed to send ReactToComment task: {:?}", e);
-        }
+        self.enqueue_self(GitHubTask::CommentMergeDriftCancelled {
+            owner: owner.to_string(),
+            repo_name: repo_name.to_string(),
+            pr_number,
+            expected_sha: cmr.sha.clone(),
+            actual_sha: current_head.to_string(),
+            requester_login: cmr.requester_login.clone(),
+        });
+        self.enqueue_self(GitHubTask::ReactToComment {
+            owner: owner.to_string(),
+            repo_name: repo_name.to_string(),
+            comment_id: cmr.comment_id,
+            content: "confused".to_string(),
+        });
 
         crate::db::github::clear_comment_merge_request(
             owner,
@@ -304,18 +292,12 @@ impl GitHubService {
                 }
 
                 if let Some(comment_id) = pending_comment_id {
-                    if let Err(e) = self
-                        .github_sender
-                        .send(GitHubTask::ReactToComment {
-                            owner: owner.to_string(),
-                            repo_name: repo_name.to_string(),
-                            comment_id,
-                            content: "rocket".to_string(),
-                        })
-                        .await
-                    {
-                        warn!("Failed to send ReactToComment task: {:?}", e);
-                    }
+                    self.enqueue_self(GitHubTask::ReactToComment {
+                        owner: owner.to_string(),
+                        repo_name: repo_name.to_string(),
+                        comment_id,
+                        content: "rocket".to_string(),
+                    });
                 }
             },
             Err(e) => {

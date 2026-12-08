@@ -15,11 +15,12 @@ use crate::scheduler::build::{BuildRequest, BuilderFeatureSnapshot};
 use crate::scheduler::recorder::RecorderTask;
 use crate::services::TaskJournal;
 
-mod buildable_queue;
+mod drv_queue;
+mod queues;
 mod substitution;
 #[cfg(test)]
 mod substitution_tests;
-pub use buildable_queue::BuildabilityQueue;
+pub use queues::{BuildabilityQueue, EvalQueue};
 
 /// This acts as the service which filters incoming drv build requests
 /// and determines if the drv is "buildable", already successful,
@@ -28,6 +29,7 @@ pub struct IngressService {
     graph_handle: GraphServiceHandle,
     request_receiver: mpsc::Receiver<IngressTask>,
     buildability: BuildabilityQueue,
+    evals: EvalQueue,
 }
 
 pub struct IngressWorker {
@@ -45,6 +47,9 @@ pub struct IngressWorker {
     buildability: BuildabilityQueue,
     /// Store queries for the substitution check (output validity).
     store: Arc<dyn NixStore>,
+    /// Eval requests from the forge services; lossless and never blocks
+    /// the producers (see [`EvalQueue`]).
+    evals: EvalQueue,
 }
 
 /// Variants carry `Arc<DrvId>` so fan-out senders (recorder, webhooks,
@@ -76,13 +81,19 @@ pub enum IngressTask {
 }
 
 impl IngressService {
-    pub fn init(graph_handle: GraphServiceHandle) -> (Self, mpsc::Sender<IngressTask>) {
+    /// `evals` is created by the caller so producers constructed before
+    /// the scheduler (the forge services) can hold a handle to it.
+    pub fn init(
+        graph_handle: GraphServiceHandle,
+        evals: EvalQueue,
+    ) -> (Self, mpsc::Sender<IngressTask>) {
         let (request_sender, request_receiver) = mpsc::channel(50_000);
 
         let res = Self {
             graph_handle,
             request_receiver,
             buildability: BuildabilityQueue::new(),
+            evals,
         };
 
         (res, request_sender)
@@ -111,6 +122,7 @@ impl IngressService {
             builder_features,
             buildability: self.buildability,
             store,
+            evals: self.evals,
         };
         tokio::spawn(async move {
             worker.ingest_requests(cancellation_token).await;
@@ -158,6 +170,9 @@ impl IngressWorker {
                 _ = self.buildability.notified() => {
                     self.drain_buildable().await;
                 },
+                _ = self.evals.notified() => {
+                    self.drain_evals().await;
+                },
                 _ = sweep_interval.tick() => {
                     self.sweep_buildable_drvs().await;
                 },
@@ -190,11 +205,15 @@ impl IngressWorker {
     }
 
     /// Periodic sweep: find Queued/Buildable drvs whose deps are all
-    /// Completed(Success) and re-send them to the builder. Catches drvs
-    /// that were deferred because the builder channel was full; Queued drvs
-    /// should already have a re-check pending (see [`BuildabilityQueue`]).
+    /// Completed(Success) and queue a buildability re-check for them, which
+    /// re-sends them to the builder. Catches drvs that were deferred because
+    /// the builder channel was full; Queued drvs should already have a
+    /// re-check pending (see [`BuildabilityQueue`]).
+    ///
+    /// The re-checks go through the queue rather than being handled here,
+    /// so a large sweep is drained in batches interleaved with the channel
+    /// and the eval queue instead of stalling ingress until it finishes.
     async fn sweep_buildable_drvs(&self) {
-        let mut swept = 0u32;
         let shared_buildable =
             crate::db::graph_impl::convert_build_state(&DrvBuildState::Buildable);
         let candidates: Vec<_> = self
@@ -212,16 +231,16 @@ impl IngressWorker {
             .map(|e| e.key().clone())
             .collect();
 
+        let pending_before = self.buildability.len();
         for shared_id in candidates {
-            if let Ok(server_id) = graph_compat::to_server_drv_id(&shared_id) {
-                match self.handle_check_buildable_task(&server_id).await {
-                    Ok(()) => swept += 1,
-                    Err(e) => warn!("sweep: {}: {:?}", server_id.store_path(), e),
-                }
+            match graph_compat::to_server_drv_id(&shared_id) {
+                Ok(server_id) => self.buildability.push(Arc::new(server_id)),
+                Err(e) => warn!("sweep: {:?}: {:?}", shared_id, e),
             }
         }
-        if swept > 0 {
-            info!("buildability sweep re-queued {} stuck drvs", swept);
+        let queued = self.buildability.len().saturating_sub(pending_before);
+        if queued > 0 {
+            info!("buildability sweep queued {} re-checks", queued);
         }
     }
 

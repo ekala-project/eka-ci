@@ -85,6 +85,7 @@ async fn test_build_simple_drv_success() {
         None,                                       // no channel task sender
         tokio_util::sync::CancellationToken::new(), // cancellation token
         common::test_eval_sandbox(),
+        eka_ci_server::scheduler::EvalQueue::new(),
     )
     .await
     .expect("Failed to create scheduler");
@@ -193,6 +194,7 @@ async fn test_build_failure_retry_logic() {
         None,                                       // no channel task sender
         tokio_util::sync::CancellationToken::new(), // cancellation token
         common::test_eval_sandbox(),
+        eka_ci_server::scheduler::EvalQueue::new(),
     )
     .await
     .expect("Failed to create scheduler");

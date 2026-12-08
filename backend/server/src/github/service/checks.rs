@@ -141,12 +141,10 @@ impl GitHubService {
                 .await?;
 
                 // Trigger an aggregate status update
-                self.github_sender
-                    .send(crate::github::GitHubTask::UpdateBuildStatus {
-                        drv_id: std::sync::Arc::new(drv_id.clone()),
-                        status: state,
-                    })
-                    .await?;
+                self.enqueue_self(crate::github::GitHubTask::UpdateBuildStatus {
+                    drv_id: std::sync::Arc::new(drv_id.clone()),
+                    status: state,
+                });
                 return Ok(());
             }
 

@@ -70,13 +70,11 @@ impl GitHubService {
                     .await?;
 
             if let Some(base_jobset_id) = base_jobset_id {
-                self.github_sender
-                    .send(GitHubTask::CreateDependencyChangesGate {
-                        ci_check_info: std::sync::Arc::clone(ci_check_info),
-                        jobset_id,
-                        base_jobset_id,
-                    })
-                    .await?;
+                self.enqueue_self(GitHubTask::CreateDependencyChangesGate {
+                    ci_check_info: std::sync::Arc::clone(ci_check_info),
+                    jobset_id,
+                    base_jobset_id,
+                });
             }
 
             // Schedule the aggregated change-summary check, deduped per head SHA.
@@ -243,7 +241,11 @@ impl GitHubService {
             parent_job_name: job_name.to_string(),
             config_json: config_json.map(str::to_string),
         };
-        eval_sender.send(task).await?;
+        // Never await the eval channel: the eval service awaits this
+        // (serial) service's channel when it sends CreateJobSet.
+        if !crate::services::send_or_spawn("passthru-tests-eval", eval_sender, task) {
+            anyhow::bail!("eval channel closed");
+        }
 
         Ok(())
     }
@@ -294,14 +296,14 @@ impl GitHubService {
             );
         }
 
-        // Dispatch build requests for all new/changed packages
-        if let Some(ingress_sender) = &self.ingress_sender {
+        // Dispatch build requests for all new/changed packages. The eval
+        // queue never blocks, so this serial service cannot stall on ingress.
+        if let Some(eval_queue) = &self.eval_queue {
             crate::scheduler::dispatch_changed_builds(
                 &self.graph_handle,
-                ingress_sender,
+                eval_queue,
                 &changed_jobs,
-            )
-            .await;
+            );
         }
 
         Ok(())

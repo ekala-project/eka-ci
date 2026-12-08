@@ -14,7 +14,7 @@ use crate::db::DbService;
 use crate::github::GitHubApps;
 use crate::graph::GraphServiceHandle;
 use crate::metrics::ChangeSummaryMetrics;
-use crate::scheduler::IngressTask;
+use crate::scheduler::EvalQueue;
 use crate::services::{AsyncService, TaskJournal};
 
 /// Debounce window before the aggregated change-summary check is posted.
@@ -58,8 +58,10 @@ pub struct GitHubService {
     graph_handle: GraphServiceHandle,
     /// Computes and posts change-summary checks in the background.
     change_summary: change_summary::ChangeSummaryRunner,
-    /// Ingress sender for dispatching build requests after jobset diff.
-    ingress_sender: Option<mpsc::Sender<IngressTask>>,
+    /// Ingress eval queue for dispatching build requests after jobset
+    /// diff. Pushing never blocks: this service is serial, and ingress
+    /// waits on it indirectly (ingress -> recorder -> GitHub service).
+    eval_queue: Option<EvalQueue>,
     /// Eval sender for dispatching passthru.tests evaluations.
     eval_sender: Option<mpsc::Sender<crate::nix::EvalTask>>,
     /// Rate limiter to avoid flooding the GitHub API endpoint.
@@ -136,7 +138,7 @@ impl GitHubService {
         github_apps: GitHubApps,
         graph_handle: GraphServiceHandle,
         change_summary_metrics: Option<Arc<ChangeSummaryMetrics>>,
-        ingress_sender: Option<mpsc::Sender<IngressTask>>,
+        eval_queue: Option<EvalQueue>,
         eval_sender: Option<mpsc::Sender<crate::nix::EvalTask>>,
         logs_dir: std::path::PathBuf,
     ) -> anyhow::Result<Self> {
@@ -159,7 +161,7 @@ impl GitHubService {
             change_summary_pending: Mutex::new(HashSet::new()),
             change_summary,
             graph_handle,
-            ingress_sender,
+            eval_queue,
             eval_sender,
             // ~10 req/sec keeps well under GitHub's 5000/hr app limit
             // while still being responsive for check_run updates.
@@ -265,6 +267,18 @@ impl AsyncService<GitHubTask> for GitHubService {
 }
 
 impl GitHubService {
+    /// Queue a follow-up task on this service's own channel without
+    /// blocking. The service is serial and the only consumer of its
+    /// channel, so awaiting a send while the channel is full would block it
+    /// forever. When the channel is full the send moves to a background
+    /// task, so the follow-up may run after tasks queued later.
+    pub(super) fn enqueue_self(&self, task: GitHubTask) {
+        let name = task_variant_name(&task);
+        if !crate::services::send_or_spawn("github-enqueue-self", &self.github_sender, task) {
+            warn!("GitHub task channel closed, dropping {name}");
+        }
+    }
+
     async fn handle_task_with_retry(&self, task: &GitHubTask) -> Result<()> {
         let mut attempt = 1;
         loop {
