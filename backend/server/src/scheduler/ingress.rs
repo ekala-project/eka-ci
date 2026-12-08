@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use anyhow::Context;
+use nix_store::NixStore;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::db::model::build_event::{DrvBuildResult, DrvBuildState};
+use crate::db::model::build_event::DrvBuildState;
 use crate::db::model::drv_id;
 use crate::graph::GraphServiceHandle;
 use crate::graph_compat;
@@ -15,6 +16,9 @@ use crate::scheduler::recorder::RecorderTask;
 use crate::services::TaskJournal;
 
 mod buildable_queue;
+mod substitution;
+#[cfg(test)]
+mod substitution_tests;
 pub use buildable_queue::BuildabilityQueue;
 
 /// This acts as the service which filters incoming drv build requests
@@ -39,6 +43,8 @@ pub struct IngressWorker {
     builder_features: BuilderFeatureSnapshot,
     /// Buildability re-checks; lossless and never blocks the producers.
     buildability: BuildabilityQueue,
+    /// Store queries for the substitution check (output validity).
+    store: Arc<dyn NixStore>,
 }
 
 /// Variants carry `Arc<DrvId>` so fan-out senders (recorder, webhooks,
@@ -94,6 +100,7 @@ impl IngressService {
         cancellation_token: CancellationToken,
         pool: sqlx::SqlitePool,
         builder_features: BuilderFeatureSnapshot,
+        store: Arc<dyn NixStore>,
     ) -> JoinHandle<()> {
         let worker = IngressWorker {
             request_receiver: self.request_receiver,
@@ -103,6 +110,7 @@ impl IngressService {
             journal: TaskJournal::new(pool, "ingress"),
             builder_features,
             buildability: self.buildability,
+            store,
         };
         tokio::spawn(async move {
             worker.ingest_requests(cancellation_token).await;
@@ -372,85 +380,6 @@ impl IngressWorker {
             self.handle_check_buildable_task(drv_id).await?;
         }
 
-        Ok(())
-    }
-
-    /// Run `nix-store --realise --dry-run` against `drv_id`. If the drv is
-    /// already available (locally or via any configured substituter), mark
-    /// it AND every transitively-cached requisite as `Completed(Success)`
-    /// via the recorder.
-    ///
-    /// Returns `Ok(true)` iff the root drv was a cache hit (and the caller
-    /// should skip queuing a real build).
-    async fn handle_check_substitution_task(&self, drv_id: &drv_id::DrvId) -> anyhow::Result<bool> {
-        let report = crate::nix::dry_run_realise(drv_id).await?;
-        if !report.is_cached_path(&drv_id.store_path()) {
-            return Ok(false);
-        }
-        self.handle_check_substitution_task_with_report(drv_id, &report)
-            .await?;
-        Ok(true)
-    }
-
-    /// Mark cached deps as Completed using a pre-computed dry-run report.
-    async fn handle_check_substitution_task_with_report(
-        &self,
-        drv_id: &drv_id::DrvId,
-        report: &crate::nix::DryRunReport,
-    ) -> anyhow::Result<()> {
-        // Mark the root + all transitive cached deps as Completed.
-        // BFS through the in-memory graph (populated by batch_traverse)
-        // instead of spawning nix-store per drv.
-        let shared_root = graph_compat::to_shared_drv_id(drv_id)?;
-        let mut queue = std::collections::VecDeque::new();
-        let mut visited = std::collections::HashSet::new();
-        queue.push_back(shared_root);
-
-        while let Some(shared_id) = queue.pop_front() {
-            if !visited.insert(shared_id.clone()) {
-                continue;
-            }
-
-            // Skip if this drv needs building (not cached)
-            if report.will_build.contains(&shared_id.store_path()) {
-                continue;
-            }
-
-            // Skip if already terminal
-            if let Some(state) = self.graph_handle.get_build_state(&shared_id) {
-                let server_state = crate::db::graph_impl::convert_build_state_back(&state);
-                if server_state.is_terminal() || matches!(server_state, DrvBuildState::Building) {
-                    continue;
-                }
-            }
-
-            // Mark as cached
-            if let Ok(server_id) = graph_compat::to_server_drv_id(&shared_id) {
-                let task = RecorderTask {
-                    derivation: Arc::new(server_id),
-                    result: DrvBuildState::Completed(DrvBuildResult::Success),
-                };
-                self.recorder_sender
-                    .send(task)
-                    .await
-                    .context("recorder channel closed while recording cache hit")?;
-            }
-
-            // Enqueue direct deps for BFS
-            if let Some(node) = self.graph_handle.get_node(&shared_id) {
-                for dep_id in node.dependencies.iter() {
-                    if !visited.contains(dep_id) {
-                        queue.push_back(dep_id.clone());
-                    }
-                }
-            }
-        }
-
-        debug!(
-            "substitution BFS for {}: visited {} drvs",
-            drv_id.store_path(),
-            visited.len()
-        );
         Ok(())
     }
 

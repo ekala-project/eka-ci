@@ -590,6 +590,11 @@ module ekaci {
 
   // Substitution cache hit: short-circuit to success via recorder.
   // In the real system, this only happens during ingress (before build queue).
+  // It applies to one drv whose outputs are actually available. A cache-hit
+  // root's dependencies get it only if each of their outputs is valid or
+  // fetched for the root: the root's dry run says nothing about its
+  // build-time deps, so an unbuilt dep must not be recorded as a success
+  // (that would make its referrers buildable while the dep is not built).
   action substitution_hit(drv: DrvId): bool = all {
     nodes.keys().contains(drv),
     not(is_terminal(nodes.get(drv).state)),

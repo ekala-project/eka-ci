@@ -8,6 +8,9 @@ use crate::store::{NixStore, PathInfo};
 /// Default nix daemon socket path.
 const DAEMON_SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
 
+/// Store directory prefix stripped from full store paths before parsing.
+const STORE_DIR_PREFIX: &str = "/nix/store/";
+
 /// NixStore implementation using the nix daemon wire protocol via harmonia.
 ///
 /// Connects to the local nix daemon over the unix socket and uses a
@@ -30,8 +33,12 @@ impl DaemonNixStore {
     }
 
     /// Parse a store path string into harmonia's StorePath type.
+    ///
+    /// Harmonia only parses the `<hash>-<name>` basename, so a leading
+    /// store directory is stripped first.
     fn parse_store_path(path: &str) -> Result<harmonia_store_path::StorePath> {
-        path.parse()
+        let base = path.strip_prefix(STORE_DIR_PREFIX).unwrap_or(path);
+        base.parse()
             .map_err(|e| anyhow::anyhow!("invalid store path '{}': {:?}", path, e))
     }
 }
@@ -140,5 +147,19 @@ impl NixStore for DaemonNixStore {
             .await
             .map_err(|e| anyhow::anyhow!("daemon pool: {:?}", e))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DaemonNixStore;
+
+    #[test]
+    fn parse_store_path_accepts_full_paths_and_basenames() {
+        let base = "r018rfkkq3a68gryl4h4gfc359bh9nma-clang-18.1.8.drv";
+        let full = format!("/nix/store/{base}");
+        let a = DaemonNixStore::parse_store_path(base).unwrap();
+        let b = DaemonNixStore::parse_store_path(&full).unwrap();
+        assert_eq!(a, b);
     }
 }
