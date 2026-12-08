@@ -195,6 +195,19 @@
 
 ### Scheduler
 
+- A cache hit no longer marks the hit's unbuilt build-time dependencies as
+  successful. When a drv was substitutable, ingress walked its whole build
+  closure and recorded every dependency missing from the dry run's
+  `will_build` as `Completed(Success)`. A dry run of a substitutable path
+  only lists its runtime closure, though, so uncached toolchain drvs (e.g.
+  `clang`, `libcxx`) were recorded as built. Their referrers
+  (`clang-wrapper`, `stdenv-linux`) were then dispatched, and their
+  `nix-build` built the toolchain without printing anything until the
+  1800s no-output timeout killed it, again and again. A dependency is now
+  marked only if every one of its outputs is valid locally or is in the
+  dry run's fetch set
+- `DaemonNixStore` accepts full `/nix/store/...` paths; it previously
+  rejected anything but a basename
 - Buildability re-checks are no longer dropped when the ingress channel is
   full. The recorder pushed a `CheckBuildable` per referrer of every
   successful build with `try_send`, and while an eval filled the 50k

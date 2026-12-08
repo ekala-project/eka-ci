@@ -176,12 +176,20 @@ impl SchedulerService {
         // Ingress now needs the recorder channel as well, so it can short-circuit
         // cache-hit drvs straight to "successful build" without queuing them on
         // the builder.
+        // Create DaemonNixStore for daemon-protocol store queries.
+        // Pool size = number of CPUs + 1 to avoid contention.
+        let cpu_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let store: Arc<dyn NixStore> = Arc::new(DaemonNixStore::new(cpu_count + 1));
+
         let ingress_thread = ingress_service.run(
             builder_sender.clone(),
             recorder_sender.clone(),
             cancellation_token.clone(),
             db_service.pool.clone(),
             builder_features,
+            store.clone(),
         );
         let recorder_thread = recorder_service.run(
             ingress_sender.clone(),
@@ -191,13 +199,6 @@ impl SchedulerService {
         let builder_thread = builder_service.run(cancellation_token.clone());
 
         let hook_thread = Some(hook_executor.run(cancellation_token));
-
-        // Create DaemonNixStore for daemon-protocol store queries.
-        // Pool size = number of CPUs + 1 to avoid contention.
-        let cpu_count = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
-        let store: Arc<dyn NixStore> = Arc::new(DaemonNixStore::new(cpu_count + 1));
 
         Ok(Self {
             db_service,
