@@ -282,17 +282,11 @@ impl GitHubService {
         }
 
         // Fire the evaluator in case gates are already green.
-        if let Err(e) = self
-            .github_sender
-            .send(GitHubTask::CheckAutoMerge {
-                owner: owner.to_string(),
-                repo_name: repo_name.to_string(),
-                pr_number,
-            })
-            .await
-        {
-            warn!("Failed to send CheckAutoMerge task: {:?}", e);
-        }
+        self.enqueue_self(GitHubTask::CheckAutoMerge {
+            owner: owner.to_string(),
+            repo_name: repo_name.to_string(),
+            pr_number,
+        });
 
         Ok(())
     }

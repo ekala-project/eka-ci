@@ -14,7 +14,7 @@ use crate::db::model::{build_event, drv_id};
 use crate::forge::ForgeSenders;
 use crate::graph::{GraphCommand, GraphServiceHandle};
 use crate::hooks::types::HookTask;
-use crate::scheduler::ingress::{BuildabilityQueue, IngressTask};
+use crate::scheduler::ingress::BuildabilityQueue;
 use crate::services::TaskJournal;
 use crate::services::websocket::events::ServerEvent;
 
@@ -59,8 +59,6 @@ pub struct RecorderService {
 /// Encapsulation of the Recorder thread. May want to gracefully recover from
 /// any one particular thread going into a bad state
 pub(super) struct RecorderWorker {
-    /// To send buildable requests to builder service
-    ingress_sender: mpsc::Sender<IngressTask>,
     /// Buildability re-checks of referrers and unblocked drvs. Pushing
     /// never blocks or drops, so the recorder cannot deadlock with ingress.
     buildability: BuildabilityQueue,
@@ -114,14 +112,12 @@ impl RecorderService {
 
     pub fn run(
         self,
-        ingress_sender: mpsc::Sender<IngressTask>,
         buildability: BuildabilityQueue,
         cancellation_token: CancellationToken,
     ) -> JoinHandle<()> {
         let pool = self.db_service.pool.clone();
         let worker = RecorderWorker::new(
             self.db_service.clone(),
-            ingress_sender,
             buildability,
             self.recorder_receiver,
             self.forges,
@@ -145,7 +141,6 @@ impl RecorderWorker {
     #[allow(clippy::too_many_arguments)]
     fn new(
         db_service: DbService,
-        ingress_sender: mpsc::Sender<IngressTask>,
         buildability: BuildabilityQueue,
         recorder_receiver: mpsc::Receiver<RecorderTask>,
         forges: ForgeSenders,
@@ -163,7 +158,6 @@ impl RecorderWorker {
         let size_checker = size_checks::SizeChecker::new(pool.clone(), forges.github.clone());
         Self {
             db_service,
-            ingress_sender,
             buildability,
             recorder_receiver,
             forges,

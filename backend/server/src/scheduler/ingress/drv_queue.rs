@@ -1,18 +1,24 @@
-//! Lossless, deduplicated queue of buildability re-checks.
+//! Lossless, deduplicated, never-blocking queue of drvs for ingress.
 //!
-//! When a build succeeds the recorder re-checks every referrer of the drv
-//! (and every drv the success unblocked). These re-checks used to go
-//! through the bounded ingress channel with `try_send`, so whenever the
-//! channel was full (e.g. while an eval floods it with `EvalRequest`s) they
-//! were dropped and the drvs sat `Queued` until the periodic sweep found
-//! them. Blocking sends were not an option either: ingress itself blocks on
-//! the recorder channel for cache hits, so recorder → ingress back-pressure
-//! could deadlock.
+//! Ingress has two kinds of follow-up work that producers must be able to
+//! hand over without ever waiting on ingress:
 //!
-//! [`BuildabilityQueue`] never blocks and never drops: pushes go into an
-//! in-memory FIFO and a drv already pending is not queued twice (a drv with
-//! many deps is re-checked once per finished dep). This matches the spec's
-//! `ingress_queue: Set[DrvId]` (`inv_buildable_check_pending`).
+//! * buildability re-checks ([`super::BuildabilityQueue`]), pushed by the
+//!   recorder when a build succeeds and by the periodic sweep;
+//! * eval requests ([`super::EvalQueue`]), pushed by the GitHub service
+//!   when it dispatches the new/changed packages of a jobset.
+//!
+//! Both used to go through the bounded ingress channel. `try_send` dropped
+//! work whenever the channel was full, and a blocking `send` closed a wait
+//! cycle: ingress blocks on the recorder (cache hits), the recorder blocks
+//! on the GitHub service (check-run updates), and the serial GitHub
+//! service blocked on ingress while dispatching a jobset. Once all three
+//! channels were full every builder slot sat waiting to report to the
+//! recorder and nothing was built.
+//!
+//! [`DrvQueue`] never blocks and never drops: pushes go into an in-memory
+//! FIFO and a drv already pending is not queued twice. This matches the
+//! spec's `ingress_queue: Set[DrvId]` (`inv_buildable_check_pending`).
 //!
 //! The queue is not journaled. Its contents are lost on a crash and
 //! recovered at startup, which re-checks every Buildable drv and every
@@ -22,14 +28,12 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
-use tracing::warn;
 
-use super::IngressWorker;
 use crate::db::model::drv_id::DrvId;
 
-/// Re-checks handled per wake-up, so `EvalRequest`s on the ingress channel
-/// keep being served while a large batch of re-checks is pending.
-const DRAIN_BATCH: usize = 512;
+/// Drvs handled per wake-up, so the ingress channel and the other queue
+/// keep being served while a large batch is pending.
+pub(super) const DRAIN_BATCH: usize = 512;
 
 #[derive(Default)]
 struct Pending {
@@ -37,19 +41,19 @@ struct Pending {
     members: HashSet<Arc<DrvId>>,
 }
 
-/// Cloneable handle to the shared re-check queue.
+/// Cloneable handle to a shared drv queue.
 #[derive(Clone, Default)]
-pub struct BuildabilityQueue {
+pub struct DrvQueue {
     pending: Arc<Mutex<Pending>>,
     notify: Arc<Notify>,
 }
 
-impl BuildabilityQueue {
+impl DrvQueue {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Queue a buildability re-check of `drv` unless one is already pending.
+    /// Queue `drv` unless it is already pending.
     /// Never blocks.
     pub fn push(&self, drv: Arc<DrvId>) {
         let added = {
@@ -66,24 +70,24 @@ impl BuildabilityQueue {
         }
     }
 
-    /// Number of pending re-checks.
+    /// Number of pending drvs.
     pub fn len(&self) -> usize {
         self.lock().order.len()
     }
 
-    /// Whether no re-check is pending.
+    /// Whether no drv is pending.
     pub fn is_empty(&self) -> bool {
         self.lock().order.is_empty()
     }
 
-    /// Wait until a re-check may be pending.
+    /// Wait until a drv may be pending.
     pub(super) async fn notified(&self) {
         self.notify.notified().await;
     }
 
-    /// Take up to `max` pending re-checks, oldest first. A drv taken here is
-    /// no longer pending, so pushing it again queues a new re-check.
-    fn pop_batch(&self, max: usize) -> Vec<Arc<DrvId>> {
+    /// Take up to `max` pending drvs, oldest first. A drv taken here is no
+    /// longer pending, so pushing it again queues it again.
+    pub(super) fn pop_batch(&self, max: usize) -> Vec<Arc<DrvId>> {
         let mut pending = self.lock();
         let n = max.min(pending.order.len());
         let batch: Vec<_> = pending.order.drain(..n).collect();
@@ -94,7 +98,7 @@ impl BuildabilityQueue {
     }
 
     /// Wake the consumer again (used when a drain left items behind).
-    fn renotify(&self) {
+    pub(super) fn renotify(&self) {
         self.notify.notify_one();
     }
 
@@ -104,21 +108,6 @@ impl BuildabilityQueue {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-impl IngressWorker {
-    /// Handle one batch of pending buildability re-checks.
-    pub(super) async fn drain_buildable(&self) {
-        let batch = self.buildability.pop_batch(DRAIN_BATCH);
-        for drv in &batch {
-            if let Err(e) = self.handle_check_buildable_task(drv).await {
-                warn!("buildability check of {}: {:?}", drv.store_path(), e);
-            }
-        }
-        if !self.buildability.is_empty() {
-            self.buildability.renotify();
-        }
     }
 }
 
@@ -134,7 +123,7 @@ mod tests {
 
     #[test]
     fn pending_drv_is_not_queued_twice() {
-        let queue = BuildabilityQueue::new();
+        let queue = DrvQueue::new();
         queue.push(drv("a"));
         queue.push(drv("b"));
         queue.push(drv("a"));
@@ -144,7 +133,7 @@ mod tests {
 
     #[test]
     fn popped_drv_can_be_queued_again() {
-        let queue = BuildabilityQueue::new();
+        let queue = DrvQueue::new();
         queue.push(drv("a"));
         assert_eq!(queue.pop_batch(10), vec![drv("a")]);
         queue.push(drv("a"));
@@ -153,7 +142,7 @@ mod tests {
 
     #[test]
     fn batches_are_fifo_and_bounded() {
-        let queue = BuildabilityQueue::new();
+        let queue = DrvQueue::new();
         for name in ["a", "b", "c"] {
             queue.push(drv(name));
         }
@@ -165,7 +154,7 @@ mod tests {
 
     #[test]
     fn push_never_blocks_past_any_bound() {
-        let queue = BuildabilityQueue::new();
+        let queue = DrvQueue::new();
         for i in 0..100_000 {
             queue.push(drv(&format!("d{i}")));
         }
@@ -174,7 +163,7 @@ mod tests {
 
     #[tokio::test]
     async fn push_wakes_a_waiting_consumer() {
-        let queue = BuildabilityQueue::new();
+        let queue = DrvQueue::new();
         let waiter = queue.clone();
         let handle = tokio::spawn(async move { waiter.notified().await });
         tokio::task::yield_now().await;
@@ -187,7 +176,7 @@ mod tests {
 
     #[tokio::test]
     async fn push_before_waiting_is_not_lost() {
-        let queue = BuildabilityQueue::new();
+        let queue = DrvQueue::new();
         queue.push(drv("a"));
         tokio::time::timeout(std::time::Duration::from_secs(1), queue.notified())
             .await

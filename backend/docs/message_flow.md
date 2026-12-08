@@ -21,9 +21,9 @@ EKA-CI uses an **actor-based message passing architecture** where services commu
 | **EvalService** | `backend/server/src/nix/mod.rs` | Nix evaluation executor | EvalTask | GraphCommand, IngressTask, GitHubTask |
 | **IngressService** | `backend/server/src/scheduler/ingress.rs` | Build request filter | IngressTask | BuildRequest, RecorderTask |
 | **BuildQueue** | `backend/server/src/scheduler/build/` | Build executor | BuildRequest | RecorderTask |
-| **RecorderService** | `backend/server/src/scheduler/recorder/mod.rs` | Build result recorder | RecorderTask | BuildabilityQueue, IngressTask, GitHubTask, HookTask, ChannelTask |
+| **RecorderService** | `backend/server/src/scheduler/recorder/mod.rs` | Build result recorder | RecorderTask | BuildabilityQueue, GitHubTask, HookTask, ChannelTask |
 | **GraphService** | `backend/graph/` (crate) | Dependency graph (in-memory) | GraphCommand | Responses via oneshot |
-| **GitHubService** | `backend/server/src/github/` | GitHub operations | GitHubTask | GitHub API calls |
+| **GitHubService** | `backend/server/src/github/` | GitHub operations | GitHubTask | GitHub API calls, EvalQueue, EvalTask |
 | **ChecksExecutor** | `backend/server/src/services/checks.rs` | Custom check runner | CheckTask | GitHubTask |
 | **HookExecutor** | `backend/server/src/hooks/` | Post-build hooks | HookTask | External cache APIs |
 | **SkillsExecutor** | `backend/server/src/services/skills.rs` | AI review skills (only with models configured) | SkillTask | GitHubTask |
@@ -87,19 +87,39 @@ pub enum IngressTask {
 
 **Purpose:** IngressService filters these to determine if builds are needed or can be skipped (cache hit).
 
-### BuildabilityQueue
+### BuildabilityQueue and EvalQueue
 
-Buildability re-checks from the recorder (referrers of a successful build,
-drvs it unblocked, and retries after a first failure) do not go through the
-bounded ingress channel. They are pushed to `BuildabilityQueue`
-(`scheduler/ingress/buildable_queue.rs`): an in-memory FIFO plus a set, so
-pushing never blocks or drops and a drv already pending is not queued twice.
-Ingress drains it in batches of 512 alongside the channel, so re-checks do
-not wait behind a flood of `EvalRequest`s, and the recorder never blocks on
-ingress (ingress blocks on the recorder channel for cache hits, so the
-reverse would risk a deadlock). The queue is not journaled; on startup every
-Buildable drv and every Queued drv whose deps have all succeeded is
-re-checked (spec: `crash_recovery`, `inv_buildable_check_pending`).
+Two kinds of ingress work do not go through the bounded ingress channel:
+
+- **Buildability re-checks** (`BuildabilityQueue`): referrers of a
+  successful build, drvs it unblocked, retries after a first failure, and
+  the periodic sweep's candidates.
+- **Eval requests from the forge services** (`EvalQueue`): the new/changed
+  packages of a jobset and their deps, plus the 3-minute re-dispatch rounds
+  for packages that have not finished yet. GitHub, GitLab and Gitea all go
+  through `scheduler::dispatch_changed_builds`
+  (`scheduler/jobset_dispatch.rs`).
+
+Both are a `DrvQueue` (`scheduler/ingress/drv_queue.rs`): an in-memory FIFO
+plus a set, so pushing never blocks or drops and a drv already pending is
+not queued twice. Ingress drains each in batches of 512 alongside the
+channel. The `EvalQueue` is created in `start_services` and handed to the
+forge services and the scheduler, since the forge services are built
+first.
+
+**Why no producer may block on ingress:** ingress blocks on the recorder
+channel (cache hits), the recorder blocks on the GitHub channel (check-run
+updates; GitLab/Gitea commit statuses likewise), and the forge services
+are serial. When the GitHub service blocked
+on a full ingress channel while dispatching a jobset, the three formed a
+wait cycle; every builder slot then waited to report to the recorder and
+nothing was built. For the same reason the GitHub service never awaits its
+own channel or the eval channel (EvalService awaits the GitHub channel for
+`CreateJobSet`): it uses `enqueue_self` / `services::send_or_spawn`.
+
+The queues are not journaled; on startup every Buildable drv and every
+Queued drv whose deps have all succeeded is re-checked (spec:
+`crash_recovery`, `inv_buildable_check_pending`).
 
 ### Build State Machine
 

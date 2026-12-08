@@ -65,6 +65,16 @@ module ekaci {
   var referrers: DrvId -> Set[DrvId]
   var failed_drvs: Set[DrvId]
   var transitive_failure_map: DrvId -> Set[DrvId]
+  // `ingress_queue` stands for all pending ingress work: eval requests
+  // (the implementation's EvalQueue, fed by the forge services when they
+  // dispatch a jobset) and buildability re-checks (BuildabilityQueue, fed
+  // by the recorder and the sweep). Both are deduplicated sets that never
+  // drop an entry and never block the producer. That is what makes adding
+  // to this set an unconditional step here: in the implementation a
+  // blocking producer closed the wait cycle ingress -> recorder -> forge
+  // service -> ingress, and nothing was built once the channels filled.
+  // A build success re-checks only the drvs it unblocks (see
+  // `build_complete`); it does not re-queue the rest of the jobset.
   var ingress_queue: Set[DrvId]
   var build_queue: Set[DrvId]
   var recorder_queue: Set[(DrvId, BuildState)]
@@ -277,7 +287,9 @@ module ekaci {
   action ingress_process(drv: DrvId): bool = ingress_route(drv, true)
 
   // Periodic sweep: find Queued or Buildable drvs whose deps are all
-  // Completed(Success) and re-enqueue them to ingress. Buildability
+  // Completed(Success) and re-enqueue them to ingress (the implementation
+  // pushes them into the BuildabilityQueue rather than handling them inline,
+  // so a large sweep never stalls ingress). Buildability
   // re-checks are never dropped (see inv_buildable_check_pending), so this
   // only matters for Buildable drvs deferred because the builder channel
   // was full; it stays a safety net for Queued drvs.

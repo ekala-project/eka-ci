@@ -98,6 +98,7 @@ async fn create_test_server_with_options(
                * integration test */
         tokio_util::sync::CancellationToken::new(), // cancellation token
         common::test_eval_sandbox(),
+        eka_ci_server::scheduler::EvalQueue::new(),
     )
     .await
     .expect("Failed to create scheduler");

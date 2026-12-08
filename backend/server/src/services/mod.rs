@@ -21,7 +21,7 @@ use crate::gitlab::GitLabService;
 use crate::graph::{GraphCommand, GraphService, GraphServiceHandle};
 use crate::metrics::{ChangeSummaryMetrics, GraphMetrics, NixEvalMetrics, WebhookMetrics};
 use crate::nix::{EvalService, EvalTask};
-use crate::scheduler::{BuildabilityQueue, SchedulerService};
+use crate::scheduler::{BuildabilityQueue, EvalQueue, SchedulerService};
 use crate::search_index::SearchIndexService;
 use crate::services::checks::ChecksExecutor;
 use crate::services::skills::SkillsExecutor;
@@ -35,7 +35,7 @@ pub use task_journal::TaskJournal;
 
 mod shutdown;
 pub mod spawn;
-pub use spawn::spawn_logged;
+pub use spawn::{send_or_spawn, spawn_logged};
 
 mod checks;
 pub mod skills;
@@ -125,21 +125,18 @@ pub async fn start_services(config: Config) -> Result<()> {
     let change_summary_metrics = ChangeSummaryMetrics::new(&metrics_registry)
         .context("failed to register change-summary metrics")?;
 
-    // Create a standalone ingress channel for the GitHub service to
-    // dispatch build requests after computing jobset diffs. The receiver
-    // side is forwarded into the scheduler's ingress service below.
-    let (github_ingress_sender, github_ingress_receiver) =
-        channel::<crate::scheduler::IngressTask>(1000);
+    // Eval-request queue shared by the GitHub service (producer, built
+    // here) and the scheduler's ingress (consumer, built below). Pushing
+    // never blocks, so the serial GitHub service can never wait on
+    // ingress while ingress waits on the recorder and the recorder waits
+    // on the GitHub service (see `scheduler::ingress::drv_queue`).
+    let eval_queue = EvalQueue::new();
 
     // Create a pre-allocated eval sender for the GitHub service to
     // dispatch passthru.tests evaluations. The actual eval_sender is
     // created later (line ~233), so we use a separate channel here and
     // forward messages into the real eval channel below.
     let (github_eval_sender, github_eval_receiver) = channel::<EvalTask>(100);
-
-    // GitLab and Gitea queue merge/pull request builds through the same
-    // ingress bridge as the GitHub service.
-    let forge_ingress_sender = github_ingress_sender.clone();
 
     // Create GitHubService
     let maybe_github_service = if let Some(ref github_apps) = maybe_github_apps {
@@ -149,7 +146,7 @@ pub async fn start_services(config: Config) -> Result<()> {
                 github_apps.clone(),
                 graph_handle.clone(),
                 Some(change_summary_metrics.clone()),
-                Some(github_ingress_sender),
+                Some(eval_queue.clone()),
                 Some(github_eval_sender),
                 config.logs_dir.clone(),
             )
@@ -167,7 +164,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         graph_handle.clone(),
         Some(change_summary_metrics.clone()),
         &config.gitlab_instances,
-        Some(forge_ingress_sender.clone()),
+        Some(eval_queue.clone()),
     )
     .await?;
 
@@ -177,7 +174,7 @@ pub async fn start_services(config: Config) -> Result<()> {
         graph_handle.clone(),
         Some(change_summary_metrics.clone()),
         &config.gitea_instances,
-        Some(forge_ingress_sender),
+        Some(eval_queue.clone()),
     )
     .await?
     .with_default_merge_method(config.default_merge_method.clone());
@@ -253,25 +250,9 @@ pub async fn start_services(config: Config) -> Result<()> {
         Some(channel_sender.clone()),
         cancellation_token.clone(),
         eval_sandbox.clone(),
+        eval_queue,
     )
     .await?;
-
-    // Forward GitHub service ingress requests to the scheduler's
-    // ingress service. This bridge lets the GitHub service dispatch
-    // build requests for new/changed packages after jobset diff
-    // without holding a direct reference to the scheduler.
-    {
-        let ingress_fwd = scheduler_service.ingress_request_sender();
-        let cancel = cancellation_token.clone();
-        spawn_logged("github-ingress-forwarder", async move {
-            let mut rx = github_ingress_receiver;
-            while let Some(task) = cancel.run_until_cancelled(rx.recv()).await.flatten() {
-                if ingress_fwd.send(task).await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
 
     let (eval_sender, eval_receiver) = channel::<EvalTask>(1000);
 

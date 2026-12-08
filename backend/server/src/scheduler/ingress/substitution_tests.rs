@@ -118,6 +118,7 @@ async fn cache_hit_marks_only_deps_with_available_outputs() {
         journal: TaskJournal::new(db.pool.clone(), "ingress-test"),
         builder_features: BuilderFeatureSnapshot::new(Vec::new()),
         buildability: BuildabilityQueue::new(),
+        evals: super::EvalQueue::new(),
         store: Arc::new(store),
     };
 

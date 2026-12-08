@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::build::{BuildQueue, BuildRequest, Builder, CircuitBreakerRegistry};
-use super::ingress::{BuildabilityQueue, IngressService, IngressTask};
+use super::ingress::{BuildabilityQueue, EvalQueue, IngressService, IngressTask};
 use super::recorder::{RecorderService, RecorderTask};
 use crate::channels::types::ChannelTask;
 use crate::config::RemoteBuilder;
@@ -79,6 +79,7 @@ impl SchedulerService {
         channel_sender: Option<mpsc::Sender<ChannelTask>>,
         cancellation_token: CancellationToken,
         eval_sandbox: sandbox::eval::EvalSandbox,
+        eval_queue: EvalQueue,
     ) -> anyhow::Result<Self> {
         // Create build metrics using shared registry
         let build_metrics = BuildMetrics::new(&metrics_registry)?;
@@ -96,7 +97,8 @@ impl SchedulerService {
         );
         let hook_sender = hook_executor.get_sender();
 
-        let (ingress_service, ingress_sender) = IngressService::init(graph_handle.clone());
+        let (ingress_service, ingress_sender) =
+            IngressService::init(graph_handle.clone(), eval_queue);
         let buildability = ingress_service.buildability_queue();
         let (recorder_service, recorder_sender) = RecorderService::init(
             db_service.clone(),
@@ -191,11 +193,8 @@ impl SchedulerService {
             builder_features,
             store.clone(),
         );
-        let recorder_thread = recorder_service.run(
-            ingress_sender.clone(),
-            buildability.clone(),
-            cancellation_token.clone(),
-        );
+        let recorder_thread =
+            recorder_service.run(buildability.clone(), cancellation_token.clone());
         let builder_thread = builder_service.run(cancellation_token.clone());
 
         let hook_thread = Some(hook_executor.run(cancellation_token));

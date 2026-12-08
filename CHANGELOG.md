@@ -195,6 +195,25 @@
 
 ### Scheduler
 
+- Fixed a deadlock that stopped all builds. The GitHub service blocked on
+  a full ingress channel while dispatching a jobset, ingress blocked on the
+  recorder, and the recorder blocked on the GitHub service, so every
+  builder slot sat waiting to report a finished build. The 30-minute
+  GitHub task timeout freed it for a second or two every half hour.
+  Jobset dispatch (GitHub, GitLab and Gitea) now goes through a lossless,
+  deduplicated `EvalQueue` that never blocks, the GitHub service no longer awaits its own channel
+  or the eval channel, and the old forwarder task is gone
+- A successful build no longer re-sends an `EvalRequest` for every queued
+  job in its jobset; the drvs it unblocks are already re-checked. This
+  fan-out kept the ingress channel full and logged hundreds of thousands
+  of `ingress queue full` warnings
+- The 3-minute re-dispatch of a jobset's changed packages skips packages
+  that have finished and stops once all have, instead of always running
+  30 rounds
+- The periodic buildability sweep queues re-checks instead of handling
+  tens of thousands of drvs inline, so it no longer stalls ingress; it
+  logs `buildability sweep queued N re-checks`
+
 - A cache hit no longer marks the hit's unbuilt build-time dependencies as
   successful. When a drv was substitutable, ingress walked its whole build
   closure and recorded every dependency missing from the dry run's

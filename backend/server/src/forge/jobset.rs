@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use sqlx::{Pool, Sqlite};
-use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use super::router::JobsetRequest;
@@ -19,13 +18,13 @@ use crate::db::model::drv_id::DrvId;
 use crate::db::{DbService, NewGitHubJobset};
 use crate::github::CICheckInfo;
 use crate::graph::GraphServiceHandle;
-use crate::scheduler::IngressTask;
+use crate::scheduler::EvalQueue;
 
 /// What a forge service needs to record jobsets and queue their builds.
 pub struct JobsetDeps<'a> {
     pub db_service: &'a DbService,
     pub graph_handle: &'a GraphServiceHandle,
-    pub ingress_sender: Option<&'a mpsc::Sender<IngressTask>>,
+    pub eval_queue: Option<&'a EvalQueue>,
 }
 
 /// Record an evaluated jobset. For a change-request head, also queue the
@@ -65,9 +64,8 @@ pub async fn create_forge_jobset(
     let pool = &deps.db_service.pool;
     insert_target(jobset_id, &ci.forge, pool).await?;
     let changed = deps.db_service.get_new_or_changed_jobs(jobset_id).await?;
-    if let Some(ingress_sender) = deps.ingress_sender {
-        crate::scheduler::dispatch_changed_builds(deps.graph_handle, ingress_sender, &changed)
-            .await;
+    if let Some(eval_queue) = deps.eval_queue {
+        crate::scheduler::dispatch_changed_builds(deps.graph_handle, eval_queue, &changed);
     }
     let status =
         initial_build_status(deps.db_service, jobset_id, &request.name, changed.len()).await?;
@@ -262,6 +260,8 @@ async fn claim_report(jobset_id: i64, status: &CommitStatus, pool: &Pool<Sqlite>
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::mpsc;
+
     use super::*;
     use crate::forge::StatusState;
 
