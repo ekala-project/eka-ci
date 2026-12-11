@@ -1,15 +1,15 @@
 // Core graph operations
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
 use dashmap::DashMap;
 use shared::types::{Drv, DrvBuildState, DrvId};
-use tracing::debug;
+use tracing::{debug, warn};
 
-use super::CachedNode;
+use super::{CachedNode, GraphService};
 use crate::graph::{BuildGraph, GraphNode};
 use crate::traits::{GraphDatabase, GraphMetricsCollector};
 
@@ -60,37 +60,6 @@ async fn restore_failure_tracking(
     Ok(())
 }
 
-/// Compute every transitive dependent of `failed_drv`.
-///
-/// Walks the in-memory `dependents` adjacency, falling back to the DB for
-/// drvs that are not resident (evicted, or never loaded), so failure still
-/// reaches drvs whose only path to `failed_drv` goes through an evicted
-/// node. Non-resident drvs are not loaded into the cache.
-async fn collect_blocked_closure(
-    failed_drv: &DrvId,
-    graph: &BuildGraph,
-    db: &dyn GraphDatabase,
-) -> Result<Vec<DrvId>> {
-    let mut visited: HashSet<DrvId> = HashSet::from([failed_drv.clone()]);
-    let mut queue: VecDeque<DrvId> = VecDeque::from([failed_drv.clone()]);
-    let mut blocked = Vec::new();
-
-    while let Some(current) = queue.pop_front() {
-        let dependents = match graph.get_node(&current) {
-            Some(node) => node.dependents.clone(),
-            None => db.get_drv_dependents(&current).await?,
-        };
-        for dependent in dependents {
-            if visited.insert(dependent.clone()) {
-                blocked.push(dependent.clone());
-                queue.push_back(dependent);
-            }
-        }
-    }
-
-    Ok(blocked)
-}
-
 /// Ensure a node is loaded in the cache, reloading from DB if evicted
 /// Returns true if the node was reloaded, false if it was already in cache
 pub(super) async fn ensure_loaded(
@@ -102,38 +71,22 @@ pub(super) async fn ensure_loaded(
     db: &dyn GraphDatabase,
     metrics: Option<&dyn GraphMetricsCollector>,
 ) -> Result<bool> {
-    // Check if node is already in cache (use contains for efficient check)
     if graph.nodes.contains(drv_id) {
-        // Cache hit - node is already in memory
         if let Some(metrics) = metrics {
             metrics.increment_cache_hits();
         }
         return Ok(false);
     }
 
-    // Cache miss - node was evicted or never loaded
     debug!("Cache miss: reloading {:?} from database", drv_id);
-    if let Some(metrics) = metrics {
-        metrics.increment_cache_misses();
-    }
-
-    // Record cache reload metrics
     let reload_start = Instant::now();
     if let Some(metrics) = metrics {
+        metrics.increment_cache_misses();
         metrics.increment_cache_reloads();
     }
 
-    // Load the drv from database
-    let Some(drv) = db.get_drv(drv_id).await? else {
-        anyhow::bail!("Drv not found in database: {:?}", drv_id);
-    };
+    let (drv, deps, dependents) = read_from_db(drv_id, db).await?;
 
-    // Load all edges where this drv is involved using trait methods
-    let deps = db.get_drv_refs(drv_id).await?;
-    let dependents = db.get_drv_dependents(drv_id).await?;
-
-    // Insert the node and track potential eviction
-    let now = Instant::now();
     if let Some(evicted) = graph.insert_node(drv) {
         forget_evicted(
             evicted,
@@ -144,162 +97,182 @@ pub(super) async fn ensure_loaded(
             metrics,
         );
     }
-    last_accessed.insert(drv_id.clone(), now);
+    last_accessed.insert(drv_id.clone(), Instant::now());
 
-    // Re-add edges
-    for dep_id in deps {
-        graph.add_edge(drv_id.clone(), dep_id.clone());
-
-        // Update ref_count
-        *ref_counts.entry(dep_id).or_insert(0) += 1;
-    }
-
-    for dependent_id in dependents {
-        graph.add_edge(dependent_id.clone(), drv_id.clone());
-
-        // Update ref_count
-        *ref_counts.entry(drv_id.clone()).or_insert(0) += 1;
-    }
+    let neighbours = readd_edges(drv_id, deps, dependents, graph, ref_counts);
 
     // A reloaded TransitiveFailure node gets its blockers back from the
     // DB so that clearing any of them still unblocks it.
     restore_failure_tracking(drv_id, graph, db).await?;
 
-    // Update shared view cache
-    if let Some(node) = graph.get_node(drv_id) {
-        let cached_node = CachedNode::from_graph_node(node);
-        shared_view.insert(drv_id.clone(), cached_node);
-    }
+    mirror_loaded(drv_id, &neighbours, graph, shared_view);
 
-    // Record reload duration
     if let Some(metrics) = metrics {
-        let reload_duration = reload_start.elapsed();
-        metrics.observe_cache_reload_duration(reload_duration.as_secs_f64());
+        metrics.observe_cache_reload_duration(reload_start.elapsed().as_secs_f64());
     }
-
     Ok(true)
 }
 
-/// Update drv state in graph and cache
+/// Mirror a just-loaded node into the shared view, and refresh its
+/// neighbours' mirrored edge lists.
+fn mirror_loaded(
+    drv_id: &DrvId,
+    neighbours: &[DrvId],
+    graph: &BuildGraph,
+    shared_view: &DashMap<DrvId, CachedNode>,
+) {
+    if let Some(node) = graph.get_node(drv_id) {
+        shared_view.insert(drv_id.clone(), CachedNode::from_graph_node(node));
+    }
+    refresh_cached_edges(graph, shared_view, neighbours);
+}
+
+/// Read a drv (in its normalized loaded state), its dependencies and its
+/// dependents from the DB.
+async fn read_from_db(
+    drv_id: &DrvId,
+    db: &dyn GraphDatabase,
+) -> Result<(Drv, Vec<DrvId>, Vec<DrvId>)> {
+    let Some(mut drv) = db.get_drv(drv_id).await? else {
+        anyhow::bail!("Drv not found in database: {:?}", drv_id);
+    };
+    drv.build_state = BuildGraph::normalize_loaded_state(drv.build_state);
+    let deps = db.get_drv_refs(drv_id).await?;
+    let dependents = db.get_drv_dependents(drv_id).await?;
+    Ok((drv, deps, dependents))
+}
+
+/// Re-add a reloaded drv's edges and count its references. Returns its
+/// neighbours, whose mirrored edge lists changed.
+fn readd_edges(
+    drv_id: &DrvId,
+    deps: Vec<DrvId>,
+    dependents: Vec<DrvId>,
+    graph: &mut BuildGraph,
+    ref_counts: &mut HashMap<DrvId, usize>,
+) -> Vec<DrvId> {
+    let mut neighbours = Vec::with_capacity(deps.len() + dependents.len());
+    for dep_id in deps {
+        graph.add_edge(drv_id.clone(), dep_id.clone());
+        *ref_counts.entry(dep_id.clone()).or_insert(0) += 1;
+        neighbours.push(dep_id);
+    }
+    for dependent_id in dependents {
+        graph.add_edge(dependent_id.clone(), drv_id.clone());
+        *ref_counts.entry(drv_id.clone()).or_insert(0) += 1;
+        neighbours.push(dependent_id);
+    }
+    neighbours
+}
+
+/// Force a drv's state in the graph index and the DB (the caller has
+/// already set the shared view).
 pub(super) async fn update_state(
     drv_id: &DrvId,
     new_state: DrvBuildState,
     graph: &mut BuildGraph,
-    shared_view: &Arc<DashMap<DrvId, CachedNode>>,
     db: &dyn GraphDatabase,
 ) -> Result<()> {
-    // In-memory graph update takes the first clone.
     graph.update_state(drv_id, new_state.clone());
-
-    // Shared view cache and DB persistence share the original.
-    if let Some(mut cached) = shared_view.get_mut(drv_id) {
-        cached.build_state = new_state.clone();
-    }
-
     db.update_drv_status(drv_id, &new_state).await?;
-
     Ok(())
 }
 
-/// Insert new drvs and edges into the graph
+/// Insert new drvs and edges into the graph.
+///
+/// A drv that is already resident keeps its node: its state in memory is
+/// current, while the row the caller read from the DB may lag behind (state
+/// changes are written behind) or predate a restart. Replacing the node
+/// used to resurrect stale states, e.g. a drv shown `Building` with no
+/// build, and dropped its edges and blockers.
 pub(super) async fn insert_drvs(
+    service: &mut GraphService,
     drvs: Vec<Drv>,
     refs: Vec<(DrvId, DrvId)>,
-    graph: &mut BuildGraph,
-    shared_view: &Arc<DashMap<DrvId, CachedNode>>,
-    last_accessed: &mut HashMap<DrvId, Instant>,
-    ref_counts: &mut HashMap<DrvId, usize>,
-    metrics: Option<&dyn GraphMetricsCollector>,
 ) -> Result<()> {
     let now = Instant::now();
-
-    // Insert nodes into graph
-    for drv in drvs {
+    for mut drv in drvs {
         let drv_id = drv.drv_path.clone();
-
-        // Insert node and track evictions
-        if let Some(evicted) = graph.insert_node(drv) {
+        if service.graph.nodes.promote(&drv_id) {
+            continue;
+        }
+        drv.build_state = BuildGraph::normalize_loaded_state(drv.build_state);
+        if let Some(evicted) = service.graph.insert_node(drv) {
             forget_evicted(
                 evicted,
-                graph,
-                shared_view,
-                last_accessed,
-                ref_counts,
-                metrics,
+                &service.graph,
+                &service.shared_view,
+                &mut service.last_accessed,
+                &mut service.ref_counts,
+                service.metrics.as_deref(),
             );
         }
-
-        // Initialize last_accessed
-        last_accessed.insert(drv_id.clone(), now);
-
-        // Update shared view cache
-        if let Some(node) = graph.get_node(&drv_id) {
-            let cached_node = CachedNode::from_graph_node(node);
-            shared_view.insert(drv_id, cached_node);
+        service.last_accessed.insert(drv_id.clone(), now);
+        if let Some(node) = service.graph.get_node(&drv_id) {
+            service
+                .shared_view
+                .insert(drv_id, CachedNode::from_graph_node(node));
         }
     }
-
-    // Insert edges
-    for (referrer, reference) in refs {
-        graph.add_edge(referrer.clone(), reference.clone());
-
-        // Update ref_count: reference now has one more dependent
-        *ref_counts.entry(reference.clone()).or_insert(0) += 1;
-
-        // Update cached dependencies for referrer
-        if let Some(node) = graph.get_node(&referrer) {
-            if let Some(mut cached) = shared_view.get_mut(&referrer) {
-                cached.dependencies = node.dependencies.clone().into();
-            }
-        }
-    }
-
+    // Edges first: they make the dependencies of pending drvs "needed", so
+    // loading the missing ones below cannot evict them.
+    let missing = insert_edges(service, refs);
+    load_missing_references(service, missing).await;
     Ok(())
 }
 
-/// Propagate failure to all transitive dependents
-pub(super) async fn propagate_failure(
-    failed_drv: &DrvId,
-    graph: &mut BuildGraph,
-    shared_view: &Arc<DashMap<DrvId, CachedNode>>,
-    db: &dyn GraphDatabase,
-) -> Result<Vec<DrvId>> {
-    let blocked = collect_blocked_closure(failed_drv, graph, db).await?;
-    graph.mark_transitively_failed(failed_drv, &blocked);
-
-    // Update shared view cache for all blocked drvs
-    for blocked_id in &blocked {
-        if let Some(mut cached) = shared_view.get_mut(blocked_id) {
-            cached.build_state = DrvBuildState::TransitiveFailure;
+/// Load referenced drvs that are not resident (evicted, traversed by an
+/// earlier eval, or pushed out while this batch was inserted). Without
+/// them the referrer has a dependency the graph does not know and is never
+/// buildable. Loading re-adds their edges from the DB.
+async fn load_missing_references(service: &mut GraphService, missing: HashSet<DrvId>) {
+    for reference in missing {
+        if service.graph.nodes.contains(&reference) {
+            continue;
+        }
+        if let Err(e) = service.load(&reference).await {
+            warn!("dependency {} is unknown: {:#}", reference.store_path(), e);
         }
     }
-
-    // Persist transitive failures to database
-    if !blocked.is_empty() {
-        db.insert_transitive_failures(failed_drv, &blocked).await?;
-    }
-
-    Ok(blocked)
 }
 
-/// Clear failure and unblock drvs
-pub(super) async fn clear_failure(
-    formerly_failed: &DrvId,
-    graph: &mut BuildGraph,
-    shared_view: &Arc<DashMap<DrvId, CachedNode>>,
-    db: &dyn GraphDatabase,
-) -> Result<Vec<DrvId>> {
-    let unblocked = graph.clear_failure(formerly_failed);
-
-    // Update shared view cache for all unblocked drvs
-    for unblocked_id in &unblocked {
-        if let Some(mut cached) = shared_view.get_mut(unblocked_id) {
-            cached.build_state = DrvBuildState::Queued;
+/// Add `refs` to the graph and mirror the touched nodes' edges. Returns
+/// the references that are not resident.
+fn insert_edges(service: &mut GraphService, refs: Vec<(DrvId, DrvId)>) -> HashSet<DrvId> {
+    let mut touched = HashSet::new();
+    let mut missing = HashSet::new();
+    for (referrer, reference) in refs {
+        if !service.graph.nodes.contains(&reference) {
+            missing.insert(reference.clone());
         }
+        let known = service
+            .graph
+            .get_node(&referrer)
+            .is_some_and(|node| node.dependencies.contains(&reference));
+        if known {
+            continue;
+        }
+        service.graph.add_edge(referrer.clone(), reference.clone());
+        *service.ref_counts.entry(reference.clone()).or_insert(0) += 1;
+        touched.insert(referrer);
+        touched.insert(reference);
     }
+    let touched: Vec<DrvId> = touched.into_iter().collect();
+    refresh_cached_edges(&service.graph, &service.shared_view, &touched);
+    missing
+}
 
-    // Persist clearing of transitive failures to database
-    db.clear_transitive_failures(formerly_failed).await?;
-
-    Ok(unblocked)
+/// Copy the graph's edge lists of `drvs` into their shared-view nodes.
+pub(super) fn refresh_cached_edges(
+    graph: &BuildGraph,
+    shared_view: &DashMap<DrvId, CachedNode>,
+    drvs: &[DrvId],
+) {
+    for drv in drvs {
+        let (Some(node), Some(mut cached)) = (graph.get_node(drv), shared_view.get_mut(drv)) else {
+            continue;
+        };
+        cached.dependencies = node.dependencies.clone().into();
+        cached.dependents = node.dependents.clone().into();
+    }
 }

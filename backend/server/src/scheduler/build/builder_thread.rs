@@ -110,47 +110,8 @@ impl BuilderThread {
                 result = build_receiver.recv() => {
                     match result {
                         Some(build_request) => {
-                            // Skip builds whose drv is already in a terminal state
-                            // (e.g. cache-hit marked Completed(Success) by the recorder
-                            // while the build request was queued).
-                            let drv_id = &build_request.0.drv_path;
-                            if let Ok(shared_id) = crate::graph_compat::to_shared_drv_id(drv_id) {
-                                if let Some(state) = self.graph_handle.get_build_state(&shared_id) {
-                                    if state.is_terminal() {
-                                        debug!(
-                                            "skipping build for {} (already {:?})",
-                                            drv_id.store_path(),
-                                            state
-                                        );
-                                        continue;
-                                    }
-                                }
-
-                                // Transition to Building before spawning the build task.
-                                // This matches the spec's start_build action and ensures
-                                // the recorder sees Building state when processing results.
-                                let shared_building =
-                                    crate::db::graph_impl::convert_build_state(
-                                        &build_event::DrvBuildState::Building,
-                                    );
-                                if let Some(mut entry) =
-                                    self.graph_handle.shared_view().get_mut(&shared_id)
-                                {
-                                    entry.build_state = shared_building.clone();
-                                }
-                                // Best-effort graph + DB update via command channel.
-                                let cmd = crate::graph::GraphCommand::UpdateState {
-                                    drv_id: shared_id,
-                                    new_state: shared_building,
-                                    response: None,
-                                };
-                                if let Err(e) = self.graph_handle.command_sender().try_send(cmd) {
-                                    warn!(
-                                        "graph command queue full, deferred Building state for {}: {}",
-                                        drv_id.store_path(),
-                                        e
-                                    );
-                                }
+                            if !self.claim(&build_request.0.drv_path) {
+                                continue;
                             }
 
                             let new_build = self.create_build(build_request.0.drv_path);
@@ -171,6 +132,34 @@ impl BuilderThread {
         while build_set.join_next().await.is_some() {}
 
         info!("BuilderThread service shutdown gracefully");
+    }
+
+    /// Claim a drv for building: move it from `Buildable` to `Building`
+    /// with a compare-and-set (the spec's `start_build`). A request for a
+    /// drv in any other state is stale and dropped: a cache hit or a
+    /// failure completed it, or it is a duplicate of a request whose build
+    /// already started. Two `nix-build`s of one drv used to run side by
+    /// side; the second waited on the first's lock until the no-output
+    /// timeout and was recorded as a failure of the drv.
+    fn claim(&self, drv_id: &DrvId) -> bool {
+        use shared::types::DrvBuildState;
+
+        let Ok(shared_id) = crate::graph_compat::to_shared_drv_id(drv_id) else {
+            return false;
+        };
+        let claimed = self.graph_handle.transition_from(
+            &shared_id,
+            &[DrvBuildState::Buildable],
+            DrvBuildState::Building,
+        );
+        if claimed.is_none() {
+            debug!(
+                "skipping build for {} (state {:?})",
+                drv_id.store_path(),
+                self.graph_handle.get_build_state(&shared_id)
+            );
+        }
+        claimed.is_some()
     }
 
     fn create_build(&self, drv_id: DrvId) -> NixBuild {

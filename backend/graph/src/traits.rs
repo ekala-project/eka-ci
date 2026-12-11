@@ -12,6 +12,20 @@ pub trait GraphDatabase: Send + Sync {
     /// Update the build status of a derivation
     async fn update_drv_status(&self, drv_id: &DrvId, state: &DrvBuildState) -> anyhow::Result<()>;
 
+    /// Update the build status of many derivations, ideally in one
+    /// transaction (the graph service writes state changes behind in
+    /// batches).
+    async fn update_drv_statuses(&self, updates: &[(DrvId, DrvBuildState)]) -> anyhow::Result<()> {
+        for (drv_id, state) in updates {
+            self.update_drv_status(drv_id, state).await?;
+        }
+        Ok(())
+    }
+
+    /// Reset every `Building` or `Buildable` drv to `Queued` (no build
+    /// survives a restart). Returns how many were reset.
+    async fn reset_transient_states(&self) -> anyhow::Result<u64>;
+
     /// Get all derivations (for initial graph load)
     async fn get_all_drvs(&self) -> anyhow::Result<Vec<Drv>>;
 

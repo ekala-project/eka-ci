@@ -13,15 +13,23 @@ use tokio::sync::oneshot;
 /// an `anyhow::Error` via `rx.await?`. See `handle_command` for details.
 #[derive(Debug)]
 pub enum GraphCommand {
-    /// Update the build state of a drv.
-    ///
-    /// `response` is `None` for fire-and-forget callers (the recorder and
-    /// builder threads), which update `shared_view` directly and send this
-    /// only to sync the graph's internal indices.
+    /// Force the build state of a drv in the shared view, the graph's
+    /// indexes and the DB, whatever its current state. Scheduler code
+    /// uses compare-and-set transitions instead
+    /// (`GraphServiceHandle::transition`).
     UpdateState {
         drv_id: DrvId,
         new_state: DrvBuildState,
         response: Option<oneshot::Sender<()>>,
+    },
+    /// Write the current shared-view state of `drvs` to the graph's
+    /// indexes and the DB now (transitions are otherwise written behind).
+    /// Replies with the DB result, so callers that must not lose a
+    /// transition (the recorder, before acknowledging its journal) see
+    /// a failed write.
+    PersistStates {
+        drvs: Vec<DrvId>,
+        response: oneshot::Sender<anyhow::Result<()>>,
     },
     /// Insert new drvs and their dependencies
     InsertDrvs {
@@ -32,6 +40,13 @@ pub enum GraphCommand {
     /// Propagate failure from a failed drv to all transitive dependents
     PropagateFailure {
         failed_drv: DrvId,
+        response: oneshot::Sender<Vec<DrvId>>,
+    },
+    /// Block a `Queued` drv that has a failed dependency (and the drvs that
+    /// need it) on the dependency's permanent failures. Replies with the
+    /// drvs marked `TransitiveFailure`.
+    BlockOnFailedDeps {
+        drv_id: DrvId,
         response: oneshot::Sender<Vec<DrvId>>,
     },
     /// Clear failure and unblock drvs when a failed drv succeeds

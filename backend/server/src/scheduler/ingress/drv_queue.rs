@@ -21,8 +21,13 @@
 //! spec's `ingress_queue: Set[DrvId]` (`inv_buildable_check_pending`).
 //!
 //! The queue is not journaled. Its contents are lost on a crash and
-//! recovered at startup, which re-checks every Buildable drv and every
-//! Queued drv whose deps have all succeeded.
+//! recovered at startup, which re-checks every FailedRetry drv and every
+//! Queued drv whose deps have all succeeded or that has a failed dep
+//! (see `ingress::sweep::recheck_candidates`).
+//!
+//! A drv may be pushed any number of times: ingress dispatches it only on
+//! a compare-and-set from Queued/FailedRetry, so a re-check of a drv that
+//! is already dispatched, building or finished does nothing.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};

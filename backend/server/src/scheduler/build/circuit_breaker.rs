@@ -81,13 +81,16 @@ impl BuilderBreaker {
         self.backoff = INITIAL_BACKOFF;
     }
 
-    /// Whether this builder should currently accept new builds.
+    /// Whether this builder should currently accept new builds. Only a
+    /// closed breaker does: an open one reopens through a successful
+    /// recovery probe (`try_recover`) once its cooldown has elapsed.
+    ///
+    /// An open breaker used to count as available as soon as its cooldown
+    /// elapsed, so builds went to the builder without the probe ever
+    /// running, and since a failure of an open breaker changes nothing, a
+    /// dead builder kept receiving builds after the first 30 seconds.
     fn is_available(&self) -> bool {
-        match &self.state {
-            BreakerState::Closed => true,
-            BreakerState::HalfOpen => false,
-            BreakerState::Open { recover_at } => Instant::now() >= *recover_at,
-        }
+        self.state == BreakerState::Closed
     }
 
     /// Transition from Open (with elapsed cooldown) to HalfOpen.
@@ -123,6 +126,21 @@ impl CircuitBreakerRegistry {
         let mut map = self.inner.lock().await;
         map.entry(builder_name.to_string())
             .or_insert_with(BuilderBreaker::new);
+    }
+
+    /// Register a builder that could not be reached at startup as tripped,
+    /// so no build goes to it until a recovery probe succeeds (the first
+    /// probe runs as soon as a build could use it). Rejecting it instead
+    /// lost the builder until the next restart, and a platform served only
+    /// by remote builders had no builder left at all.
+    pub async fn mark_unreachable(&self, builder_name: &str) {
+        let mut map = self.inner.lock().await;
+        let breaker = map
+            .entry(builder_name.to_string())
+            .or_insert_with(BuilderBreaker::new);
+        breaker.state = BreakerState::Open {
+            recover_at: Instant::now(),
+        };
     }
 
     /// Record a connection-related failure for `builder_name`.
@@ -352,6 +370,35 @@ mod tests {
             "error: builder for 'foo' failed"
         ));
         assert!(!is_connection_failure(Some(0), ""));
+    }
+
+    #[test]
+    fn an_open_breaker_stays_unavailable_until_a_probe_succeeds() {
+        let mut b = BuilderBreaker::new();
+        for _ in 0..FAILURE_THRESHOLD {
+            b.record_failure();
+        }
+        // Cooldown elapsed: still unavailable, but a probe may now run.
+        b.state = BreakerState::Open {
+            recover_at: Instant::now() - Duration::from_secs(1),
+        };
+        assert!(!b.is_available());
+        assert!(b.try_half_open());
+        assert!(!b.is_available());
+        b.record_success();
+        assert!(b.is_available());
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_builder_waits_for_a_probe() {
+        let reg = CircuitBreakerRegistry::new();
+        reg.mark_unreachable("remote").await;
+        assert!(!reg.is_available("remote").await);
+        let map = reg.inner.lock().await;
+        let breaker = map.get("remote").unwrap();
+        assert!(
+            matches!(breaker.state, BreakerState::Open { recover_at } if recover_at <= Instant::now())
+        );
     }
 
     #[tokio::test]

@@ -165,11 +165,15 @@ impl SchedulerService {
             }
         }
 
-        // Capture builder feature capabilities before builders are consumed
+        // Capture builder capabilities before builders are consumed
         let feature_entries: Vec<_> = builders
             .iter()
             .chain(fod_builders.iter())
-            .map(|b| (b.supported_features.clone(), b.mandatory_features.clone()))
+            .map(|b| super::build::BuilderCapabilities {
+                platform: b.platform.clone(),
+                supported_features: b.supported_features.clone(),
+                mandatory_features: b.mandatory_features.clone(),
+            })
             .collect();
         let builder_features = super::build::BuilderFeatureSnapshot::new(feature_entries);
 

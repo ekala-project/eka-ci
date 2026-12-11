@@ -7,20 +7,67 @@
 //! DB table is the source of truth; reloaded nodes get their blockers back
 //! through [`BuildGraph::restore_blocking_failures`].
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
-use shared::types::{DrvBuildState, DrvId};
+use shared::types::{DrvBuildResult, DrvBuildState, DrvId};
 
 use super::BuildGraph;
 
 impl BuildGraph {
-    /// Propagate failure from a drv to all its in-memory transitive
-    /// dependents. Returns the list of drvs that were marked as
+    /// Propagate failure from a drv to the in-memory transitive dependents
+    /// that need it. Returns the list of drvs that were marked as
     /// TransitiveFailure.
+    ///
+    /// A dependent that already succeeded has its outputs, so neither it
+    /// nor anything reached only through it needs `failed_drv`: the walk
+    /// stops there. Drvs in an immune state (completed or unsatisfiable)
+    /// keep it.
     pub fn propagate_failure(&mut self, failed_drv: &DrvId) -> Vec<DrvId> {
-        let blocked = self.get_all_transitive_dependents(failed_drv);
+        let blocked: Vec<DrvId> = self
+            .needing_dependents(failed_drv)
+            .into_iter()
+            .filter(|id| {
+                self.nodes
+                    .peek(id)
+                    .is_some_and(|n| !Self::is_propagation_immune(&n.build_state))
+            })
+            .collect();
         self.mark_transitively_failed(failed_drv, &blocked);
         blocked
+    }
+
+    /// States a failure never overwrites.
+    fn is_propagation_immune(state: &DrvBuildState) -> bool {
+        matches!(
+            state,
+            DrvBuildState::Completed(_) | DrvBuildState::UnsatisfiableRequirements
+        )
+    }
+
+    /// Transitive dependents of `drv_id` that need it: the BFS does not go
+    /// through drvs that already succeeded.
+    fn needing_dependents(&self, drv_id: &DrvId) -> Vec<DrvId> {
+        let success = DrvBuildState::Completed(DrvBuildResult::Success);
+        let mut visited = HashSet::from([drv_id.clone()]);
+        let mut queue = VecDeque::from([drv_id.clone()]);
+        let mut found = Vec::new();
+        while let Some(current) = queue.pop_front() {
+            let Some(node) = self.nodes.peek(&current) else {
+                continue;
+            };
+            for dependent in &node.dependents {
+                let succeeded = self
+                    .nodes
+                    .peek(dependent)
+                    .is_some_and(|n| n.build_state == success);
+                if succeeded || !visited.insert(dependent.clone()) {
+                    continue;
+                }
+                found.push(dependent.clone());
+                queue.push_back(dependent.clone());
+            }
+        }
+        found
     }
 
     /// Mark every in-memory drv in `blocked` as `TransitiveFailure` with
@@ -29,7 +76,8 @@ impl BuildGraph {
     /// Drvs in `blocked` that are not resident in the cache are skipped:
     /// their state lives in the DB and is restored on reload. This lets the
     /// service compute the blocked closure with a DB fallback for evicted
-    /// nodes and still apply the in-memory half here.
+    /// nodes and still apply the in-memory half here. Callers pass only
+    /// drvs that may be blocked (not in an immune state).
     pub fn mark_transitively_failed(&mut self, failed_drv: &DrvId, blocked: &[DrvId]) {
         let mut tracked = HashSet::new();
         for blocked_id in blocked {

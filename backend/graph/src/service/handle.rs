@@ -7,6 +7,7 @@ use dashmap::DashMap;
 use shared::types::{DrvBuildResult, DrvBuildState, DrvId};
 use tokio::sync::{mpsc, oneshot};
 
+use super::state_sync::StateSync;
 use super::{CachedNode, GraphCommand};
 
 /// Handle for interacting with the GraphService from other services
@@ -14,6 +15,8 @@ use super::{CachedNode, GraphCommand};
 pub struct GraphServiceHandle {
     pub(super) shared_view: Arc<DashMap<DrvId, CachedNode>>,
     pub(super) command_sender: mpsc::Sender<GraphCommand>,
+    /// Drvs whose shared-view state changed and must be written behind.
+    pub(super) state_sync: StateSync,
 }
 
 impl GraphServiceHandle {
@@ -95,18 +98,13 @@ impl GraphServiceHandle {
             .collect()
     }
 
-    /// Get direct dependents (reverse deps) of a drv by scanning the
-    /// shared_view. This is O(n) in the graph size but avoids the
-    /// graph command channel, preventing deadlocks when the channel
-    /// is saturated by the BFS cascade.
+    /// Get direct dependents (reverse deps) of a drv from the shared
+    /// view, without going through the graph command channel.
     pub fn get_dependents_from_view(&self, drv_id: &DrvId) -> Vec<DrvId> {
-        let mut dependents = Vec::new();
-        for entry in self.shared_view.iter() {
-            if entry.value().dependencies.iter().any(|dep| dep == drv_id) {
-                dependents.push(entry.key().clone());
-            }
-        }
-        dependents
+        self.shared_view
+            .get(drv_id)
+            .map(|node| node.dependents.to_vec())
+            .unwrap_or_default()
     }
 
     /// Get direct dependencies of a drv
@@ -133,6 +131,39 @@ impl GraphServiceHandle {
         Ok(rx.await?)
     }
 
+    /// Block a `Queued` drv with a failed dependency, and the drvs that
+    /// need it, on the dependency's failures. Returns the drvs blocked
+    /// (empty if `drv_id` is not `Queued` or has no failed dependency).
+    pub async fn block_on_failed_dependencies(&self, drv_id: &DrvId) -> anyhow::Result<Vec<DrvId>> {
+        let (tx, rx) = oneshot::channel();
+        self.command_sender
+            .send(GraphCommand::BlockOnFailedDeps {
+                drv_id: drv_id.clone(),
+                response: tx,
+            })
+            .await?;
+        Ok(rx.await?)
+    }
+
+    /// Whether a dependency of `drv_id` failed or is blocked by a failure,
+    /// so the drv can never become buildable until that is cleared.
+    pub fn has_failed_dependency(&self, drv_id: &DrvId) -> bool {
+        let Some(node) = self.shared_view.get(drv_id) else {
+            return false;
+        };
+        node.dependencies.iter().any(|dep_id| {
+            self.shared_view.get(dep_id).is_some_and(|dep| {
+                matches!(
+                    dep.build_state,
+                    DrvBuildState::Completed(DrvBuildResult::Failure)
+                        | DrvBuildState::TransitiveFailure
+                        | DrvBuildState::Interrupted(_)
+                        | DrvBuildState::UnsatisfiableRequirements
+                )
+            })
+        })
+    }
+
     /// Get all buildable drvs
     pub async fn get_buildable_drvs(&self) -> anyhow::Result<Vec<DrvId>> {
         let (tx, rx) = oneshot::channel();
@@ -151,7 +182,10 @@ impl GraphServiceHandle {
         Ok(rx.await?)
     }
 
-    /// Update the build state of a drv
+    /// Force the build state of a drv, whatever its current state, and
+    /// wait until it is persisted. Scheduler code uses
+    /// [`Self::transition`] instead, which only moves a drv out of the
+    /// states the caller expects.
     pub async fn update_state(
         &self,
         drv_id: &DrvId,
@@ -219,6 +253,7 @@ mod tests {
         let handle = GraphServiceHandle {
             shared_view,
             command_sender,
+            state_sync: StateSync::default(),
         };
 
         assert_eq!(handle.node_count(), 0);

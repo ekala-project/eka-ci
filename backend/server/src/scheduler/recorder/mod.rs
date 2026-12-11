@@ -26,6 +26,7 @@ mod request_handler;
 mod size_checks;
 mod size_eval;
 mod state;
+mod transitions;
 
 /// `derivation` is `Arc<DrvId>` so `handle_recorder_request` can fan out the
 /// drv id into multiple downstream tasks (ingress requeue, github status,
@@ -137,6 +138,19 @@ impl RecorderService {
     }
 }
 
+/// Whether a journaled task still applies after a restart. Only results
+/// that do not depend on a build are replayed: a failure or interruption
+/// belongs to a build that died with the process, its drv was reset to
+/// `Queued` and will be built again, and applying the old result to that
+/// next build would fail a drv that has not failed.
+fn replays_after_restart(task: &RecorderTask) -> bool {
+    matches!(
+        task.result,
+        build_event::DrvBuildState::Completed(build_event::DrvBuildResult::Success)
+            | build_event::DrvBuildState::UnsatisfiableRequirements
+    )
+}
+
 impl RecorderWorker {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -173,24 +187,37 @@ impl RecorderWorker {
         }
     }
 
-    async fn ingest_requests(mut self, cancellation_token: CancellationToken) {
-        // Replay un-acknowledged tasks from a previous crash.
-        match self.journal.recover().await {
-            Ok(recovered) => {
-                for (jid, task) in recovered {
-                    info!("replaying recovered recorder task: {:?}", &task);
-                    if let Err(e) = self.handle_recorder_request(&task).await {
-                        warn!(
-                            "Failed to handle recovered recorder request {:?}: {:?}",
-                            &task, e
-                        );
-                    } else if let Err(e) = self.journal.acknowledge(jid).await {
-                        warn!("failed to ack recovered recorder journal entry: {:?}", e);
-                    }
-                }
+    /// Replay un-acknowledged tasks from a previous crash (only those that
+    /// still apply, see [`replays_after_restart`]).
+    async fn recover_journal(&self) {
+        let recovered = match self.journal.recover().await {
+            Ok(recovered) => recovered,
+            Err(e) => {
+                warn!("failed to recover recorder journal: {:?}", e);
+                return;
             },
-            Err(e) => warn!("failed to recover recorder journal: {:?}", e),
+        };
+        for (jid, task) in recovered {
+            if !replays_after_restart(&task) {
+                info!("dropping recovered recorder task: {:?}", &task);
+            } else {
+                info!("replaying recovered recorder task: {:?}", &task);
+                if let Err(e) = self.handle_recorder_request(&task).await {
+                    warn!(
+                        "Failed to handle recovered recorder request {:?}: {:?}",
+                        &task, e
+                    );
+                    continue;
+                }
+            }
+            if let Err(e) = self.journal.acknowledge(jid).await {
+                warn!("failed to ack recovered recorder journal entry: {:?}", e);
+            }
         }
+    }
+
+    async fn ingest_requests(mut self, cancellation_token: CancellationToken) {
+        self.recover_journal().await;
 
         while let Some(request) = cancellation_token
             .run_until_cancelled(self.recorder_receiver.recv())

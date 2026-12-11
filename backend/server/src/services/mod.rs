@@ -467,7 +467,7 @@ pub async fn start_services(config: Config) -> Result<()> {
     let mut sigterm = signal(SignalKind::terminate()).context("failed to get sigterm handle")?;
     let mut sigint = signal(SignalKind::interrupt()).context("failed to get sigint handle")?;
 
-    enqueue_buildable_builds(&graph_handle, &scheduler_service.buildability_queue()).await?;
+    enqueue_startup_rechecks(&graph_handle, &scheduler_service.buildability_queue());
 
     config_summary.log();
 
@@ -521,36 +521,16 @@ async fn build_sandboxes(
     ))
 }
 
-/// Re-check every drv that may be ready to build after a restart.
+/// Re-check every drv that may need dispatching or blocking after a
+/// restart (the spec's `crash_recovery`).
 ///
 /// Buildability re-checks are held in memory (see `BuildabilityQueue`), so
-/// any pending at shutdown or crash are gone. Re-check every Buildable drv
-/// and every Queued drv whose deps have all succeeded (the spec's
-/// `crash_recovery`), instead of leaving the latter to the periodic sweep.
-async fn enqueue_buildable_builds(
-    graph_handle: &GraphServiceHandle,
-    buildability: &BuildabilityQueue,
-) -> Result<()> {
-    let buildable = graph_handle.get_buildable_drvs().await?;
-    let queued_ready: Vec<_> = graph_handle
-        .shared_view()
-        .iter()
-        .filter(|e| {
-            e.value().build_state == shared::types::DrvBuildState::Queued
-                && graph_handle.is_buildable(e.key())
-        })
-        .map(|e| e.key().clone())
-        .collect();
-
-    info!(
-        "Checking {} buildable and {} ready queued drvs for build candidates",
-        buildable.len(),
-        queued_ready.len()
-    );
-    for shared_drv_id in buildable.into_iter().chain(queued_ready) {
-        let server_drv_id = crate::graph_compat::to_server_drv_id(&shared_drv_id)?;
-        buildability.push(std::sync::Arc::new(server_drv_id));
-    }
-
-    Ok(())
+/// any pending at shutdown or crash are gone. The graph has reset
+/// Building/Buildable drvs to Queued; re-check every Queued drv whose deps
+/// have all succeeded or that has a failed dep, and every FailedRetry drv
+/// (which used to wait for a re-check that never came), instead of leaving
+/// them to the periodic sweep.
+fn enqueue_startup_rechecks(graph_handle: &GraphServiceHandle, buildability: &BuildabilityQueue) {
+    let queued = crate::scheduler::queue_rechecks(graph_handle, buildability);
+    info!("Queued {} startup re-checks for build candidates", queued);
 }

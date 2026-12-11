@@ -1,26 +1,29 @@
 use std::sync::Arc;
 
-use anyhow::Context;
 use nix_store::NixStore;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
-use crate::db::model::build_event::DrvBuildState;
 use crate::db::model::drv_id;
 use crate::graph::GraphServiceHandle;
-use crate::graph_compat;
 use crate::scheduler::build::{BuildRequest, BuilderFeatureSnapshot};
 use crate::scheduler::recorder::RecorderTask;
 use crate::services::TaskJournal;
 
+mod dispatch;
 mod drv_queue;
 mod queues;
+mod rebuild;
 mod substitution;
 #[cfg(test)]
 mod substitution_tests;
+mod sweep;
+#[cfg(test)]
+mod tests;
 pub use queues::{BuildabilityQueue, EvalQueue};
+pub use sweep::queue_rechecks;
 
 /// This acts as the service which filters incoming drv build requests
 /// and determines if the drv is "buildable", already successful,
@@ -131,27 +134,33 @@ impl IngressService {
 }
 
 impl IngressWorker {
-    async fn ingest_requests(mut self, cancellation_token: CancellationToken) {
-        // Replay un-acknowledged tasks from a previous crash.
-        match self.journal.recover().await {
-            Ok(recovered) => {
-                for (jid, task) in recovered {
-                    info!("replaying recovered ingress task: {:?}", &task);
-                    if let Err(e) = self.handle_ingress_request(&task).await {
-                        warn!(
-                            "Failed to handle recovered ingress request {:?}: {:?}",
-                            &task, e
-                        );
-                    } else if let Err(e) = self.journal.acknowledge(jid).await {
-                        warn!("failed to ack recovered ingress journal entry: {:?}", e);
-                    }
-                }
+    /// Replay un-acknowledged tasks from a previous crash.
+    async fn recover_journal(&self) {
+        let recovered = match self.journal.recover().await {
+            Ok(recovered) => recovered,
+            Err(e) => {
+                warn!("failed to recover ingress journal: {:?}", e);
+                return;
             },
-            Err(e) => warn!("failed to recover ingress journal: {:?}", e),
+        };
+        for (jid, task) in recovered {
+            info!("replaying recovered ingress task: {:?}", &task);
+            if let Err(e) = self.handle_ingress_request(&task).await {
+                warn!(
+                    "Failed to handle recovered ingress request {:?}: {:?}",
+                    &task, e
+                );
+            } else if let Err(e) = self.journal.acknowledge(jid).await {
+                warn!("failed to ack recovered ingress journal entry: {:?}", e);
+            }
         }
+    }
 
-        // Periodic sweep interval to re-send Buildable drvs deferred because
-        // the builder channel was full; also a safety net for Queued drvs.
+    async fn ingest_requests(mut self, cancellation_token: CancellationToken) {
+        self.recover_journal().await;
+
+        // Periodic safety-net sweep for drvs that should be dispatched or
+        // blocked but have no pending re-check (see `sweep_buildable_drvs`).
         let mut sweep_interval = tokio::time::interval(std::time::Duration::from_secs(60));
         // Don't pile up ticks while we're busy processing tasks.
         sweep_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -204,52 +213,12 @@ impl IngressWorker {
         }
     }
 
-    /// Periodic sweep: find Queued/Buildable drvs whose deps are all
-    /// Completed(Success) and queue a buildability re-check for them, which
-    /// re-sends them to the builder. Catches drvs that were deferred because
-    /// the builder channel was full; Queued drvs should already have a
-    /// re-check pending (see [`BuildabilityQueue`]).
-    ///
-    /// The re-checks go through the queue rather than being handled here,
-    /// so a large sweep is drained in batches interleaved with the channel
-    /// and the eval queue instead of stalling ingress until it finishes.
-    async fn sweep_buildable_drvs(&self) {
-        let shared_buildable =
-            crate::db::graph_impl::convert_build_state(&DrvBuildState::Buildable);
-        let candidates: Vec<_> = self
-            .graph_handle
-            .shared_view()
-            .iter()
-            .filter(|e| {
-                let state = &e.value().build_state;
-                // Sweep both Queued (deps just completed) and Buildable
-                // (deferred because builder channel was full)
-                (*state == shared::types::DrvBuildState::Queued
-                    && self.graph_handle.is_buildable(e.key()))
-                    || *state == shared_buildable
-            })
-            .map(|e| e.key().clone())
-            .collect();
-
-        let pending_before = self.buildability.len();
-        for shared_id in candidates {
-            match graph_compat::to_server_drv_id(&shared_id) {
-                Ok(server_id) => self.buildability.push(Arc::new(server_id)),
-                Err(e) => warn!("sweep: {:?}: {:?}", shared_id, e),
-            }
-        }
-        let queued = self.buildability.len().saturating_sub(pending_before);
-        if queued > 0 {
-            info!("buildability sweep queued {} re-checks", queued);
-        }
-    }
-
     async fn handle_ingress_request(&self, task: &IngressTask) -> anyhow::Result<()> {
         use IngressTask::*;
 
         match task {
             EvalRequest(drv) => self.handle_eval_task(drv).await?,
-            CheckBuildable(drv) => self.handle_check_buildable_task(drv).await?,
+            CheckBuildable(drv) => self.dispatch_if_ready(drv).await?,
             CheckSubstitution(drv) => {
                 // Standalone re-check: if cached, short-circuit; otherwise no-op.
                 // Errors here are non-fatal (substitution check is best-effort).
@@ -266,217 +235,6 @@ impl IngressWorker {
         }
 
         // `drv` above is `&Arc<DrvId>`; handlers accept `&DrvId` via Arc deref coercion.
-
-        Ok(())
-    }
-
-    async fn handle_check_buildable_task(&self, drv_id: &drv_id::DrvId) -> anyhow::Result<()> {
-        let shared_id = graph_compat::to_shared_drv_id(drv_id)?;
-        if self.graph_handle.is_buildable(&shared_id) {
-            let cached_node = self
-                .graph_handle
-                .get_node(&shared_id)
-                .context("drv is missing from graph")?;
-
-            // Early rejection: if no builder can handle this drv's required
-            // system features, mark as UnsatisfiableRequirements immediately
-            // instead of sending it through the build queue.
-            if !self
-                .builder_features
-                .can_build(&cached_node.required_system_features)
-            {
-                warn!(
-                    "{:?} requires features {:?} that no builder provides",
-                    drv_id, cached_node.required_system_features
-                );
-                let task = RecorderTask {
-                    derivation: Arc::new(drv_id.clone()),
-                    result: DrvBuildState::UnsatisfiableRequirements,
-                };
-                self.recorder_sender.send(task).await?;
-                return Ok(());
-            }
-
-            // FailedRetry must be preserved so the recorder can detect second failures.
-            let shared_failed_retry =
-                crate::db::graph_impl::convert_build_state(&DrvBuildState::FailedRetry);
-            if cached_node.build_state != shared_failed_retry {
-                let shared_buildable =
-                    crate::db::graph_impl::convert_build_state(&DrvBuildState::Buildable);
-                self.graph_handle
-                    .update_state(&shared_id, shared_buildable)
-                    .await?;
-            }
-
-            let shared_drv = cached_node.to_drv();
-            let server_drv = graph_compat::to_server_drv(&shared_drv)?;
-            // Use try_send to avoid blocking the ingress when the
-            // builder channel is full. The periodic sweep will
-            // re-discover Buildable drvs that couldn't be sent.
-            if let Err(e) = self.buildable_sender.try_send(BuildRequest(server_drv)) {
-                debug!(
-                    "builder channel full, deferring build for {}: {}",
-                    drv_id.store_path(),
-                    e
-                );
-            }
-        }
-
-        Ok(())
-    }
-
-    /// This attempts to update the status of a drv by inspecting the
-    /// status of the dependencies.
-    async fn handle_eval_task(&self, drv_id: &drv_id::DrvId) -> anyhow::Result<()> {
-        debug!(
-            "IngressService handling EvalRequest for: {}",
-            drv_id.store_path()
-        );
-
-        let shared_id = graph_compat::to_shared_drv_id(drv_id)?;
-        if let Some(build_state) = self.graph_handle.get_build_state(&shared_id) {
-            if build_state.is_terminal() {
-                debug!(
-                    "{:?} is already in terminal state {:?}, skipping build",
-                    drv_id, build_state
-                );
-                return Ok(());
-            }
-        }
-
-        // Check if the drv is cached or if all its deps are available.
-        let report = match crate::nix::dry_run_realise(drv_id).await {
-            Ok(report) => report,
-            Err(e) => {
-                warn!(
-                    "substitution check errored for {} (falling back to graph): {:?}",
-                    drv_id.store_path(),
-                    e
-                );
-                self.handle_check_buildable_task(drv_id).await?;
-                return Ok(());
-            },
-        };
-
-        if report.is_cached_path(&drv_id.store_path()) {
-            debug!("substitution hit for {}", drv_id.store_path());
-            self.handle_check_substitution_task_with_report(drv_id, &report)
-                .await?;
-            return Ok(());
-        }
-
-        // Not fully cached. Check if all deps are available (only
-        // this drv needs building). Trust nix's dry-run assessment
-        // rather than the in-memory graph (which may be incomplete).
-        if report.will_build.len() == 1 && report.will_build.contains(&drv_id.store_path()) {
-            debug!(
-                "{} needs building but all deps available, sending to builder",
-                drv_id.store_path()
-            );
-
-            // Send directly to builder — bypass graph buildability
-            // check since nix confirmed all deps are available.
-            let shared_id = graph_compat::to_shared_drv_id(drv_id)?;
-            if let Some(cached_node) = self.graph_handle.get_node(&shared_id) {
-                let shared_buildable =
-                    crate::db::graph_impl::convert_build_state(&DrvBuildState::Buildable);
-                if let Some(mut entry) = self.graph_handle.shared_view().get_mut(&shared_id) {
-                    entry.build_state = shared_buildable;
-                }
-                let shared_drv = cached_node.to_drv();
-                let server_drv = graph_compat::to_server_drv(&shared_drv)?;
-                self.buildable_sender.send(BuildRequest(server_drv)).await?;
-            } else {
-                // Drv not in graph — fall back to graph-based check
-                self.handle_check_buildable_task(drv_id).await?;
-            }
-        } else {
-            debug!(
-                "{} needs {} drvs built, checking graph buildability",
-                drv_id.store_path(),
-                report.will_build.len()
-            );
-            self.handle_check_buildable_task(drv_id).await?;
-        }
-
-        Ok(())
-    }
-
-    /// Rebuild a failed drv by resetting it to Queued and clearing failure tracking.
-    /// Also recursively rebuilds any failed dependencies.
-    async fn handle_rebuild_failed_task(&self, drv_id: &drv_id::DrvId) -> anyhow::Result<()> {
-        use crate::db::model::build_event::{DrvBuildResult, DrvBuildState};
-
-        debug!("Attempting to rebuild failed drv: {:?}", drv_id);
-
-        let shared_id = graph_compat::to_shared_drv_id(drv_id)?;
-        let node = self
-            .graph_handle
-            .get_node(&shared_id)
-            .context("drv not found")?;
-
-        // Convert shared build state back to server type for matching
-        let server_build_state = crate::db::graph_impl::convert_build_state_back(&node.build_state);
-
-        match &server_build_state {
-            DrvBuildState::Completed(DrvBuildResult::Failure)
-            | DrvBuildState::TransitiveFailure
-            | DrvBuildState::FailedRetry => {
-                debug!(
-                    "{:?} is in failed state {:?}, rebuilding",
-                    drv_id, &server_build_state
-                );
-
-                let failed_deps = self
-                    .graph_handle
-                    .get_failed_dependencies(&shared_id)
-                    .await?;
-                for dep in &failed_deps {
-                    // Convert shared dep back to server type for recursive call
-                    let server_dep = graph_compat::to_server_drv_id(dep)?;
-                    debug!(
-                        "{:?} has failed dependency {:?}, rebuilding it first",
-                        drv_id, server_dep
-                    );
-                    Box::pin(self.handle_rebuild_failed_task(&server_dep)).await?;
-                }
-
-                let shared_queued =
-                    crate::db::graph_impl::convert_build_state(&DrvBuildState::Queued);
-                self.graph_handle
-                    .update_state(&shared_id, shared_queued)
-                    .await?;
-
-                // Transitive-failure cleanup happens in the graph service's
-                // ClearFailure command when the drv succeeds.
-
-                self.handle_check_buildable_task(drv_id).await?;
-
-                debug!("{:?} has been reset and re-queued", drv_id);
-            },
-            _ => {
-                warn!(
-                    "{:?} is not in a failed state (current state: {:?}), cannot rebuild",
-                    drv_id, &server_build_state
-                );
-            },
-        }
-
-        Ok(())
-    }
-
-    /// Rebuild all failed drvs in the system
-    async fn handle_rebuild_all_failed_task(&self) -> anyhow::Result<()> {
-        debug!("Rebuilding all failed drvs");
-
-        let failed_drvs = self.graph_handle.get_all_failed_drvs().await?;
-        debug!("Found {} failed drvs to rebuild", failed_drvs.len());
-
-        for shared_drv_id in &failed_drvs {
-            // Convert shared type back to server type for handle_rebuild_failed_task
-            let server_drv_id = graph_compat::to_server_drv_id(shared_drv_id)?;
-            self.handle_rebuild_failed_task(&server_drv_id).await?;
-        }
 
         Ok(())
     }

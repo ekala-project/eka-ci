@@ -15,22 +15,22 @@ use crate::graph::test_util::make_test_drv;
 use crate::traits::GraphDatabase;
 
 #[derive(Default)]
-struct MockState {
-    drvs: Vec<Drv>,
-    refs: Vec<(DrvId, DrvId)>,
-    transitive: HashSet<(DrvId, DrvId)>,
+pub(super) struct MockState {
+    pub(super) drvs: Vec<Drv>,
+    pub(super) refs: Vec<(DrvId, DrvId)>,
+    pub(super) transitive: HashSet<(DrvId, DrvId)>,
 }
 
 /// In-memory stand-in for the `Drv`/`DrvRefs`/`TransitiveFailure` tables.
 #[derive(Clone, Default)]
-struct MockDb(Arc<Mutex<MockState>>);
+pub(super) struct MockDb(Arc<Mutex<MockState>>);
 
 impl MockDb {
-    fn state(&self) -> std::sync::MutexGuard<'_, MockState> {
+    pub(super) fn state(&self) -> std::sync::MutexGuard<'_, MockState> {
         self.0.lock().unwrap()
     }
 
-    fn drv_state(&self, id: &DrvId) -> Option<DrvBuildState> {
+    pub(super) fn drv_state(&self, id: &DrvId) -> Option<DrvBuildState> {
         let state = self.state();
         let drv = state.drvs.iter().find(|d| &d.drv_path == id)?;
         Some(drv.build_state.clone())
@@ -50,6 +50,20 @@ impl GraphDatabase for MockDb {
             drv.build_state = new.clone();
         }
         Ok(())
+    }
+
+    async fn reset_transient_states(&self) -> anyhow::Result<u64> {
+        let mut reset = 0;
+        for drv in &mut self.state().drvs {
+            if matches!(
+                drv.build_state,
+                DrvBuildState::Building | DrvBuildState::Buildable
+            ) {
+                drv.build_state = DrvBuildState::Queued;
+                reset += 1;
+            }
+        }
+        Ok(reset)
     }
 
     async fn get_all_drvs(&self) -> anyhow::Result<Vec<Drv>> {
@@ -120,9 +134,12 @@ async fn start_chain_service() -> (
     mpsc::Sender<GraphCommand>,
     Chain,
 ) {
-    let mid = make_test_drv("mid", DrvBuildState::Queued);
+    // Only drvs no pending drv needs are evicted, so `mid` and `app` are
+    // terminal (blocked by an earlier failure). TransitiveFailure is not
+    // immune, so a new failure of `lib` still crosses `mid` to `app`.
+    let mid = make_test_drv("mid", DrvBuildState::TransitiveFailure);
     let lib = make_test_drv("lib", DrvBuildState::Queued);
-    let app = make_test_drv("app", DrvBuildState::Queued);
+    let app = make_test_drv("app", DrvBuildState::TransitiveFailure);
     let chain = Chain {
         lib: lib.drv_path.clone(),
         mid: mid.drv_path.clone(),

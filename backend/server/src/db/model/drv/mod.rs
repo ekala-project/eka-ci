@@ -7,9 +7,11 @@ use crate::db::model::build_event::DrvBuildState;
 
 mod insert;
 mod queries;
+mod states;
 mod traversal;
 pub use insert::*;
 pub use queries::*;
+pub use states::*;
 pub use traversal::*;
 
 #[derive(Debug, Clone, FromRow)]

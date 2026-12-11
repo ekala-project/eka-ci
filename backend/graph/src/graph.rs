@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 use lru::LruCache;
 use shared::types::{Drv, DrvBuildResult, DrvBuildState, DrvId};
 
+mod capacity;
 mod failure;
 #[cfg(test)]
 mod failure_tests;
@@ -91,8 +92,22 @@ impl BuildGraph {
     fn is_terminal_state(state: &DrvBuildState) -> bool {
         matches!(
             state,
-            DrvBuildState::Completed(_) | DrvBuildState::TransitiveFailure
+            DrvBuildState::Completed(_)
+                | DrvBuildState::TransitiveFailure
+                | DrvBuildState::Interrupted(_)
+                | DrvBuildState::UnsatisfiableRequirements
         )
+    }
+
+    /// The state a drv read from the DB starts in. No build survives a
+    /// restart or an eviction, so `Building` and `Buildable` (dispatched)
+    /// become `Queued` and the drv is checked and dispatched again.
+    /// `FailedRetry` is kept so the retry budget is not reset.
+    pub(crate) fn normalize_loaded_state(state: DrvBuildState) -> DrvBuildState {
+        match state {
+            DrvBuildState::Building | DrvBuildState::Buildable => DrvBuildState::Queued,
+            other => other,
+        }
     }
 
     /// Add a drv to the state and pinned indexes for `state`.
@@ -149,21 +164,17 @@ impl BuildGraph {
         let drv_id = drv.drv_path.clone();
         let state = drv.build_state.clone();
 
-        // Re-inserting an existing drv replaces its node: drop the old
-        // node's index entries first so nothing stale is left behind.
-        if let Some(old) = self.nodes.peek(&drv_id).cloned() {
+        let evicted = if let Some(old) = self.nodes.peek(&drv_id).cloned() {
+            // Re-inserting an existing drv replaces its node: drop the old
+            // node's index entries first so nothing stale is left behind.
             self.forget_node(&drv_id, &old);
-        }
+            None
+        } else {
+            self.make_room()
+        };
 
         self.index_state(&drv_id, &state);
-
-        // Insert into LRU cache (push returns the evicted entry if any)
-        let evicted = self.nodes.push(drv_id.clone(), GraphNode::from_drv(drv));
-        if let Some((evicted_id, evicted_node)) = &evicted {
-            if *evicted_id != drv_id {
-                self.forget_node(evicted_id, evicted_node);
-            }
-        }
+        self.nodes.push(drv_id, GraphNode::from_drv(drv));
         evicted
     }
 
@@ -394,19 +405,15 @@ impl BuildGraph {
         // Load all drvs using trait method
         let drvs = db.get_all_drvs().await?;
 
-        let mut graph = BuildGraph::new(capacity);
+        // Load everything first and trim to capacity once the edges are
+        // known, so a drv a pending drv depends on is never left out.
+        let mut graph = BuildGraph::new(capacity.max(drvs.len()).max(1));
 
         // Normalize transient states for crash recovery. FailedRetry is
         // preserved so that the retry budget is not reset — a drv that
         // already used its first attempt keeps that history across restarts.
         for mut drv in drvs {
-            drv.build_state = match drv.build_state {
-                DrvBuildState::Building | DrvBuildState::Buildable | DrvBuildState::Queued => {
-                    DrvBuildState::Queued
-                },
-                DrvBuildState::FailedRetry => DrvBuildState::FailedRetry,
-                terminal => terminal,
-            };
+            drv.build_state = Self::normalize_loaded_state(drv.build_state);
 
             // Set prefer_local_build to false (it's skipped in FromRow)
             drv.prefer_local_build = false;
@@ -428,6 +435,7 @@ impl BuildGraph {
             graph.propagate_failure(&failed_drv);
         }
 
+        graph.trim_to(capacity);
         Ok(graph)
     }
 }

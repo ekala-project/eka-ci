@@ -52,17 +52,45 @@ impl IngressWorker {
 
     /// Mark the cached root and its available dependencies as Completed,
     /// using a pre-computed dry-run report for the root.
-    ///
-    /// BFS through the in-memory graph (populated by batch_traverse). The
-    /// walk stops at drvs that are not marked: an unavailable drv's own
-    /// dependencies are not needed by the root.
     pub(super) async fn handle_check_substitution_task_with_report(
         &self,
         drv_id: &drv_id::DrvId,
         report: &DryRunReport,
     ) -> anyhow::Result<()> {
         let root = graph_compat::to_shared_drv_id(drv_id)?;
-        let mut queue = VecDeque::from([root.clone()]);
+        self.mark_cached_from(vec![root.clone()], &root, report)
+            .await
+    }
+
+    /// Mark the dependencies of `drv_id` whose outputs are available as
+    /// Completed, using the dry-run report of `drv_id` (which is not itself
+    /// cached). Used when only `drv_id` needs building.
+    pub(super) async fn mark_available_dependencies(
+        &self,
+        drv_id: &drv_id::DrvId,
+        report: &DryRunReport,
+    ) -> anyhow::Result<()> {
+        let root = graph_compat::to_shared_drv_id(drv_id)?;
+        let deps = self
+            .graph_handle
+            .get_node(&root)
+            .map(|node| node.dependencies.to_vec())
+            .unwrap_or_default();
+        self.mark_cached_from(deps, &root, report).await
+    }
+
+    /// BFS through the in-memory graph (populated by batch_traverse) from
+    /// `start`, recording each available drv as a cache hit. The walk
+    /// stops at drvs that are not marked: an unavailable drv's own
+    /// dependencies are not needed by the root.
+    async fn mark_cached_from(
+        &self,
+        start: Vec<SharedDrvId>,
+        root: &SharedDrvId,
+        report: &DryRunReport,
+    ) -> anyhow::Result<()> {
+        let root = root.clone();
+        let mut queue = VecDeque::from(start);
         let mut visited = HashSet::new();
 
         while let Some(shared_id) = queue.pop_front() {
@@ -82,7 +110,7 @@ impl IngressWorker {
 
         debug!(
             "substitution BFS for {}: visited {} drvs",
-            drv_id.store_path(),
+            root.store_path(),
             visited.len()
         );
         Ok(())
