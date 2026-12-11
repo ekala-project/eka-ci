@@ -1,6 +1,7 @@
 // GitHub database operations module
 
 pub mod auto_merge;
+pub mod blocked;
 pub mod check_runs;
 pub mod eval_requests;
 pub mod jobsets;

@@ -50,6 +50,21 @@ impl GraphDatabase for DbService {
         self.update_drv_status(&local_id, &local_state).await
     }
 
+    async fn update_drv_statuses(
+        &self,
+        updates: &[(shared::types::DrvId, shared::types::DrvBuildState)],
+    ) -> anyhow::Result<()> {
+        let local: Vec<_> = updates
+            .iter()
+            .map(|(id, state)| Ok((id.to_string().parse()?, convert_build_state_back(state))))
+            .collect::<anyhow::Result<_>>()?;
+        super::model::drv::update_drv_statuses(&self.pool, &local).await
+    }
+
+    async fn reset_transient_states(&self) -> anyhow::Result<u64> {
+        super::model::drv::reset_transient_states(&self.pool).await
+    }
+
     async fn get_all_drvs(&self) -> anyhow::Result<Vec<shared::types::Drv>> {
         let local_drvs = self.get_all_drvs().await?;
         local_drvs

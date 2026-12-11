@@ -195,6 +195,67 @@
 
 ### Scheduler
 
+The scheduler now tracks each drv's build state as a set of compare-and-set
+transitions on the in-memory graph, so re-checks, sweeps and duplicate
+queue entries can no longer start a second build or overwrite a newer
+state. Drvs no longer end up stuck with nothing left to build (see
+`backend/docs/message_flow.md`, "Build state tracking", and the updated
+`spec/ekaci.qnt`).
+
+- A drv is dispatched once and built by at most one `nix-build` at a time.
+  Re-checks used to reset `Building` (and even finished) drvs to
+  `Buildable` and send them again, and the 60-second sweep re-sent every
+  `Buildable` drv: tens of thousands of duplicate build requests a minute,
+  and several concurrent `nix-build`s of the same drv. The duplicates
+  waited on the store lock until the 30-minute no-output timeout and were
+  recorded as failures of a drv that had not failed
+- Build results are applied against the drv's in-memory state instead of
+  its DB row, which lagged it. A fast failure that found the drv still
+  `Buildable` in the DB was dropped and left the drv `Building` forever,
+  with its dependents never built. A stale result (e.g. a build of a drv a
+  cache hit already completed) is now ignored and not reported to the forge
+- The retry budget survives the retry: dispatching a `FailedRetry` drv
+  overwrote its state, so a drv that kept failing could be retried
+  indefinitely
+- A first failure is reported to GitHub as in progress (retrying) rather
+  than as a failure
+- After a restart, `Building`/`Buildable` drvs are reset to `Queued` in the
+  DB as well as in memory (they were shown as building indefinitely),
+  `FailedRetry` drvs are re-checked (they waited forever), and journaled
+  failures of builds that died with the process are not replayed onto the
+  drvs' next builds
+- A new eval no longer overwrites the state of drvs already in the graph
+  with their (possibly stale) DB rows, which resurrected `Building` drvs
+  with no build and dropped their edges
+- Failure propagation stops at drvs that already succeeded: a cache hit
+  whose build inputs were never built no longer turns its dependents,
+  including ones already building, into transitive failures
+- A drv first seen after one of its dependencies failed (e.g. a new PR
+  whose closure contains a drv that failed for an earlier PR) is marked a
+  transitive failure, so its job concludes instead of waiting forever
+- A drv for a platform no builder serves is marked
+  `UnsatisfiableRequirements` instead of being dropped by the build queue
+  and left `Buildable` forever
+- The graph cache never evicts a drv that is not finished, or a drv one
+  depends on; it grows instead. Evicting either left dependents unbuildable
+- State changes are written to the DB in batches, and a build success finds
+  its dependents directly instead of scanning the whole graph
+- When drvs are queued but nothing is dispatched or building, the sweep
+  logs what they are waiting on ("scheduler stalled: ...")
+- Jobs blocked by a failed dependency now have their GitHub check runs
+  marked failed, and their jobsets are checked for completion (channel
+  promotion, auto-merge). Only the failed drv's own jobs were, so a jobset
+  whose last jobs were blocked was never seen to conclude
+- A remote builder that cannot be reached at startup is kept, with its
+  circuit breaker tripped, and gets builds once a recovery probe succeeds.
+  It used to be dropped until the next restart, which left a platform
+  served only by remote builders with none at all
+- A tripped circuit breaker now stays closed to builds until a recovery
+  probe succeeds. Once the cooldown elapsed, builds went to the builder
+  without a probe, and a failing builder kept receiving them
+- A build waiting for a builder while every compatible one is tripped
+  notices when one recovers; it used to wait forever
+
 - Fixed a deadlock that stopped all builds. The GitHub service blocked on
   a full ingress channel while dispatching a jobset, ingress blocked on the
   recorder, and the recorder blocked on the GitHub service, so every
