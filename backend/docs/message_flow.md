@@ -117,9 +117,64 @@ nothing was built. For the same reason the GitHub service never awaits its
 own channel or the eval channel (EvalService awaits the GitHub channel for
 `CreateJobSet`): it uses `enqueue_self` / `services::send_or_spawn`.
 
-The queues are not journaled; on startup every Buildable drv and every
-Queued drv whose deps have all succeeded is re-checked (spec:
-`crash_recovery`, `inv_buildable_check_pending`).
+The queues are not journaled; on startup every FailedRetry drv and every
+Queued drv whose deps have all succeeded, or that has a failed dep, is
+re-checked (spec: `crash_recovery`, `inv_buildable_check_pending`,
+`inv_blocked_drv_pending`). The periodic sweep (every 60s) re-checks the
+same set as a safety net. It never re-checks Buildable or Building drvs:
+they are already in the build queue or being built.
+
+### Build state tracking
+
+The graph's shared view (`GraphServiceHandle::shared_view`) holds the
+authoritative build state of every resident drv. Every scheduler state
+change is a **compare-and-set** on it (`GraphServiceHandle::transition`),
+which decides the new state from the drv's current one under the drv's
+entry lock:
+
+| Actor | Moves a drv | Otherwise |
+|-------|-------------|-----------|
+| Ingress (`dispatch_if_ready`) | `Queued`/`FailedRetry` → `Buildable`, then sends one `BuildRequest` | no-op: already dispatched, building or finished |
+| Builder thread (`claim`) | `Buildable` → `Building`, then runs `nix-build` | drops the request (stale or duplicate) |
+| Recorder (`transitions::next_state`) | failure/interruption only from `Building`; success from any other state | ignores the stale result (no forge update) |
+| GraphService | `TransitiveFailure` ⇄ `Queued` (propagate/clear) | leaves immune states alone |
+
+So re-checks, sweeps, jobset re-dispatch rounds and duplicate queue entries
+are harmless: a drv is dispatched once per `Queued`/`FailedRetry` →
+`Buildable` transition and built by at most one `nix-build` at a time
+(spec: `inv_single_build`, `inv_building_is_running`,
+`inv_buildable_dispatched`). Ingress sends to the build queue with a
+lossless `send` (the build queue never waits on ingress).
+
+The retry budget (`CachedNode::failed_attempts`) lives on the node, not in
+the state, so it survives `FailedRetry` → `Buildable` → `Building`. The
+recorder decides from the in-memory state, never from the DB row, which
+is written behind.
+
+**Write-behind.** Each applied transition marks the drv in a
+deduplicated `StateSync` set; the GraphService copies the drv's *current*
+shared-view state into its indexes and the DB in batches (one transaction
+per batch). Because it copies the latest state instead of replaying
+transitions, the order in which marks interleave does not matter. The
+recorder calls `GraphServiceHandle::persist` (`GraphCommand::PersistStates`)
+to make its transition durable before any follow-up and before it
+acknowledges its journal entry.
+
+**Restarts.** No build survives a restart: the graph loads `Building` and
+`Buildable` drvs as `Queued` and resets them in the DB too
+(`GraphDatabase::reset_transient_states`); `FailedRetry` is kept with one
+attempt spent. The recorder journal replays only successes and
+unsatisfiable results: a journaled failure belongs to a build that died
+with the process and would otherwise fail the drv's next build.
+
+**Inserting drvs.** `InsertDrvs` never replaces a resident node: its
+in-memory state is current, while the DB row the eval service read may
+lag. Newly inserted drvs have `Building`/`Buildable` normalized to
+`Queued`, and dependencies that are not resident are loaded from the DB.
+The LRU cache never evicts a non-terminal drv or a drv a non-terminal drv
+depends on (it grows instead): the scheduler cannot work on a drv that is
+not in the graph, and a referrer with an unknown dependency never looks
+buildable.
 
 ### Build State Machine
 
@@ -138,16 +193,17 @@ pub enum DrvBuildState {
 
 **State Transitions:**
 ```
-Queued → Buildable         (all deps satisfied)
-Buildable → Building       (assigned to builder)
+Queued → Buildable         (all deps satisfied; dispatched once)
+Buildable → Building       (claimed by a builder)
 Building → Completed       (build finishes)
 Building → FailedRetry     (first failure, or OOM/Timeout/ProcessDeath)
-FailedRetry → Building     (immediate retry)
-FailedRetry → Completed    (second failure, permanent)
+FailedRetry → Buildable    (retry dispatched; budget kept)
+Building → Completed(Failure) (second failure, permanent)
 Building → Interrupted     (Cancelled/SchedulerDeath; dependents → TransitiveFailure)
-Queued → TransitiveFailure (dependency failed)
+* → Completed(Success)     (substitution cache hit; not from Building)
+Queued → TransitiveFailure (a dependency failed, also when the drv is seen after the failure)
 TransitiveFailure → Queued (dependency fixed)
-Queued → UnsatisfiableRequirements (no capable builder)
+Queued → UnsatisfiableRequirements (no builder for its platform or features)
 ```
 
 ## Event Flows
@@ -381,8 +437,12 @@ IngressTask::EvalRequest(drv_id)
        ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ IngressService (backend/server/src/scheduler/ingress.rs)    │
+│ Step 0: Skip unless Queued or FailedRetry (already          │
+│   dispatched, building or finished drvs are left alone)     │
 │ Step 1: Check substitution (cache optimization)             │
 │   Run: nix-store --realise --dry-run {drv_path}             │
+│   Only this drv to build: record its deps whose outputs are │
+│   available as cache hits, then go to step 2                │
 └──────┬──────────────────────────────────────────────────────┘
        │
        ├─────────────────────┐
@@ -393,9 +453,14 @@ RecorderTask              ┌─────────────────
 { drv, Completed }        │ Step 2: Check buildability       │
 (skip build)              │   Query GraphService:             │
        │                  │   - All deps Completed(Success)? │
+       │                  │   - A dep failed? → RecorderTask │
+       │                  │     { TransitiveFailure } (block)│
+       │                  │   - No builder for its platform  │
+       │                  │     or features? → Unsatisfiable │
        │                  └────────┬─────────────────────────┘
        │                           │
-       │                           │ Yes (buildable)
+       │                           │ Yes (buildable): CAS
+       │                           │ Queued/FailedRetry→Buildable
        │                           ▼
        │                  ┌──────────────────────────────────┐
        │                  │ BuildQueue assigns to builder    │
@@ -407,7 +472,8 @@ RecorderTask              ┌─────────────────
        │                           ▼
        │                  ┌──────────────────────────────────┐
        │                  │ Builder Thread                   │
-       │                  │ State: Buildable → Building      │
+       │                  │ CAS Buildable → Building, else   │
+       │                  │ drop (stale/duplicate request)   │
        │                  │ Run: nix-build {drv_path}        │
        │                  │ Capture logs → logs/{drv}/build  │
        │                  └────────┬─────────────────────────┘
@@ -432,9 +498,10 @@ RecorderTask { derivation, result }
        ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ RecorderService (backend/server/src/scheduler/recorder/)    │
-│ Step 1: Update database & graph state                       │
-│   - Persist build result to Drv table                       │
-│   - Update GraphService in-memory state                     │
+│ Step 1: Compare-and-set the drv's in-memory state           │
+│   (transitions::next_state): a failure or interruption only │
+│   applies to a Building drv; a stale result is ignored and  │
+│   reported nowhere. Then persist it (PersistStates).        │
 └──────┬──────────────────────────────────────────────────────┘
        │
        ├─────────────────────────┬────────────────────────────┐
@@ -443,8 +510,9 @@ RecorderTask { derivation, result }
        │                         │                            │
        ▼                         ▼                            │
 ┌──────────────────┐   ┌─────────────────────────┐            │
-│ Execute hooks    │   │ Check failure count     │            │
-│ - Cachix push    │   │                         │            │
+│ Execute hooks    │   │ Spend the retry budget  │            │
+│ - Cachix push    │   │ (CachedNode::           │            │
+│                  │   │  failed_attempts)       │            │
 │ - Attic push     │   ├─ First failure:         │            │
 │ - nix-copy       │   │   → FailedRetry         │            │
 └────────┬─────────┘   │   → re-check(self)      │            │
@@ -461,7 +529,10 @@ RecorderTask { derivation, result }
 │ TransitiveFail   │   │ GraphCommand::          │            │
 └────────┬─────────┘   │ PropagateFailure(drv)   │            │
          │             │                         │            │
-         │             │ Mark all dependents as  │            │
+         │             │ Mark the dependents     │            │
+         │             │ that need it (the walk  │            │
+         │             │ stops at drvs that      │            │
+         │             │ succeeded) as           │            │
          │             │ TransitiveFailure       │            │
          │             └──────────┬──────────────┘            │
          │                        │                           │
@@ -615,18 +686,27 @@ The `GraphService` maintains an **in-memory directed acyclic graph (DAG)** of de
 
 ```
 InsertDrvs { drvs, refs }
-  - Add nodes to graph
-  - Add edges for dependencies
-  - Initialize state to Queued
+  - Add new nodes (resident ones keep their live state)
+  - Add edges for dependencies, load non-resident dependencies
+  - New nodes start in their DB state, Building/Buildable → Queued
+
+PersistStates { drvs }
+  - Write the drvs' current shared-view state to the indexes and DB now
+  - Scheduler transitions themselves are compare-and-set operations on
+    the shared view (GraphServiceHandle::transition), written behind
 
 UpdateState { drv_id, new_state }
-  - Atomic state transition
-  - Used by scheduler throughout build lifecycle
+  - Force a state, whatever the current one (tests and admin use only)
 
 PropagateFailure { failed_drv }
-  - BFS traversal of dependents
-  - Mark reachable nodes as TransitiveFailure
+  - BFS traversal of the dependents that need failed_drv
+  - Mark them TransitiveFailure (compare-and-set, immune states kept)
   - Record relationships in DB (TransitiveFailure table)
+
+BlockOnFailedDeps { drv_id }
+  - A Queued drv with a failed (or blocked) dependency, seen after the
+    failure was propagated: block it and the drvs that need it on the
+    dependency's root failures
 
 ClearFailure { formerly_failed }
   - Query DB for blocked drvs
@@ -635,8 +715,7 @@ ClearFailure { formerly_failed }
   - Delete from TransitiveFailure
 
 GetBuildableDrvs { }
-  - Return all drvs in Buildable state
-  - Used for manual rebuild triggers
+  - Return all drvs in Buildable state (after writing pending changes)
 
 ReverseReachableFromSet { seeds }
   - Compute impact of changes
@@ -649,13 +728,24 @@ ReverseReachableFromSet { seeds }
 When drv X fails permanently (FailedRetry → Completed(Failure), or a non-retryable Interrupted):
 
 1. GraphService::PropagateFailure(X)
-2. Perform BFS traversal: X → dependents → transitive dependents
-3. For each reachable drv Y:
-     If Y.state ∈ {Queued, Buildable}:
-       Y.state ← TransitiveFailure
-4. Return set of blocked drvs
-5. RecorderService persists:
-     INSERT INTO TransitiveFailure (failed_drv, drv_referrer)
+2. Perform BFS traversal: X → dependents → transitive dependents,
+   not walking through drvs that already succeeded (a cache hit whose
+   build inputs were never built does not need X, nor do its dependents)
+3. For each reached drv Y not in an immune state
+   (Completed(_), UnsatisfiableRequirements):
+     Y.state ← TransitiveFailure   (compare-and-set)
+4. Persist: INSERT INTO TransitiveFailure (failed_drv, drv_referrer)
+   and the blocked drvs' states
+5. Return set of blocked drvs
+
+A drv first seen after X failed (a later eval's closure contains X) is
+found by ingress (or the startup re-check / sweep) and blocked through
+RecorderTask { TransitiveFailure } → GraphCommand::BlockOnFailedDeps.
+
+The recorder reports the blocked drvs too (`forge_notify.rs`): those with
+GitHub check runs get `UpdateBuildStatus { TransitiveFailure }`, and the
+jobsets of blocked jobs are checked for completion and reported to
+GitLab/Gitea (`db::github::blocked`).
 ```
 
 ### Success Propagation Algorithm
@@ -717,15 +807,11 @@ RecorderTask
 
 1. **GitLab/Gitea Support** - Experimental: MR/PR evaluation and commit statuses go through the shared pipeline, but checks, skills, flake outputs, passthru.tests, per-package statuses, change summaries, the eval reconciler and channel promotion are still GitHub-only.
 
-2. **No Central State Validation** - State transitions are scattered across services. Consider adding a `StateValidator` to enforce legal transitions and catch bugs.
+2. **Implicit Retry Logic** - `FailedRetry` state leads to retry via `CheckBuildable`, but there's no explicit "RetryBuild" message type. Could be clearer.
 
-3. **Implicit Retry Logic** - `FailedRetry` state leads to retry via `CheckBuildable`, but there's no explicit "RetryBuild" message type. Could be clearer.
+3. **No Idempotency Tokens** - Duplicate webhook deliveries could trigger duplicate work. Consider adding idempotency keys to prevent reprocessing.
 
-4. **Race Conditions** - `RecorderService` and `IngressService` run concurrently. Possible race if build completes while new eval adds same drv. GraphService sequential processing helps mitigate this.
-
-5. **No Idempotency Tokens** - Duplicate webhook deliveries could trigger duplicate work. Consider adding idempotency keys to prevent reprocessing.
-
-6. **Journal covers only in-flight tasks** - A task is journaled when its service dequeues it, so tasks waiting in a channel are lost on restart. PR, merge-queue and channel-promotion evaluation is recovered by `EvalReconciler`. Journal entries are dropped after 3 replays (`MAX_REPLAY_ATTEMPTS`) so a task that hangs or always fails cannot block its service on every start.
+4. **Journal covers only in-flight tasks** - A task is journaled when its service dequeues it, so tasks waiting in a channel are lost on restart. PR, merge-queue and channel-promotion evaluation is recovered by `EvalReconciler`. Journal entries are dropped after 3 replays (`MAX_REPLAY_ATTEMPTS`) so a task that hangs or always fails cannot block its service on every start.
 
 ### Potential Enhancements
 

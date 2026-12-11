@@ -17,9 +17,10 @@ use crate::services::TaskJournal;
 use graph::{CachedNode, GraphService};
 
 /// In-memory store: output maps per drv and a set of valid paths.
-struct FakeStore {
-    outputs: HashMap<String, HashMap<String, String>>,
-    valid: HashSet<String>,
+#[derive(Default)]
+pub(super) struct FakeStore {
+    pub(super) outputs: HashMap<String, HashMap<String, String>>,
+    pub(super) valid: HashSet<String>,
 }
 
 #[async_trait::async_trait]
@@ -71,6 +72,8 @@ fn node(id: &SharedDrvId, deps: &[&SharedDrvId]) -> CachedNode {
         is_fod: false,
         build_state: SharedState::Queued,
         dependencies: deps.iter().map(|d| (*d).clone()).collect(),
+        dependents: Vec::new().into(),
+        failed_attempts: 0,
     }
 }
 

@@ -98,10 +98,24 @@ if let Err(e) = some_function_returning_result() {    // ✅ Handle error
 
 ### Key Subsystems
 
+**Build state tracking** (`graph/src/service/transition.rs`,
+`server/src/scheduler/`): the graph's shared view holds the authoritative
+`build_state`. Scheduler code must change it only with
+`GraphServiceHandle::transition`/`transition_from` (a compare-and-set
+that names the states it may move a drv out of), never by writing the
+shared view or the DB directly; the graph service writes changes behind
+to its indexes and the DB (`persist` waits for that). Ingress dispatches
+only `Queued`/`FailedRetry` drvs, builders start only `Buildable` ones,
+and the recorder applies failures only to `Building` ones
+(`recorder/transitions.rs`). Decide from the in-memory state, not from a
+DB row: it lags.
+
 **Circuit-breaker** (`server/src/scheduler/build/circuit_breaker.rs`):
 Tracks nix-build connection failures per remote builder. After 3 failures
 within 120s, the builder is temporarily disabled. Recovery probes with
-exponential backoff (30s–10min). The registry is shared between
+exponential backoff (30s–10min); a tripped builder gets no builds until a
+probe succeeds. A remote builder unreachable at startup is kept and
+registered tripped (`mark_unreachable`). The registry is shared between
 `BuilderThread` (reports failures) and `system_queue` (filters dispatch).
 
 **NixStore trait** (`nix_store/` crate):

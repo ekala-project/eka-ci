@@ -1,10 +1,15 @@
-// Cached read-only node data for lockfree concurrent access
+// Cached node data for lockfree concurrent access
 
 use std::sync::Arc;
 
 use shared::types::{Drv, DrvBuildState, DrvId};
 
-/// Cached read-only node data for lockfree concurrent access
+/// A graph node as mirrored in the shared view.
+///
+/// `build_state` here is the authority for scheduling: every scheduler
+/// transition is a compare-and-set on it (see
+/// [`super::GraphServiceHandle::transition`]), and the graph service copies
+/// it to its own indexes and to the DB behind the scenes.
 #[derive(Debug, Clone)]
 pub struct CachedNode {
     pub drv_id: DrvId,
@@ -14,10 +19,18 @@ pub struct CachedNode {
     pub build_state: DrvBuildState,
     /// Immutable shared reference to dependencies for cheap cloning
     pub dependencies: Arc<[DrvId]>,
+    /// Direct dependents (referrers), so finding the drvs a build unblocks
+    /// does not scan the whole view.
+    pub dependents: Arc<[DrvId]>,
+    /// Failed build attempts counted against the retry budget (a drv is
+    /// built at most twice). Held in memory only: a drv loaded in
+    /// `FailedRetry` has used one attempt, any other drv none.
+    pub failed_attempts: u8,
 }
 
 impl CachedNode {
     pub(super) fn from_graph_node(node: &crate::graph::GraphNode) -> Self {
+        let failed_attempts = u8::from(node.build_state == DrvBuildState::FailedRetry);
         Self {
             drv_id: node.drv_id.clone(),
             system: node.system.clone(),
@@ -25,6 +38,8 @@ impl CachedNode {
             is_fod: node.is_fod,
             build_state: node.build_state.clone(),
             dependencies: node.dependencies.clone().into(),
+            dependents: node.dependents.clone().into(),
+            failed_attempts,
         }
     }
 

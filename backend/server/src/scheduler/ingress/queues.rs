@@ -54,7 +54,7 @@ impl IngressWorker {
     pub(super) async fn drain_buildable(&self) {
         let batch = self.buildability.pop_batch(DRAIN_BATCH);
         for drv in &batch {
-            if let Err(e) = self.handle_check_buildable_task(drv).await {
+            if let Err(e) = self.dispatch_if_ready(drv).await {
                 warn!("buildability check of {}: {:?}", drv.store_path(), e);
             }
         }
